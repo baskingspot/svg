@@ -644,7 +644,8 @@ fn outlineOf(
             if (e.tag == .path) {
                 self.commands.clearRetainingCapacity();
                 const data = e.get(.d) orelse "";
-                path.append(self.scratch, &self.commands, data, .{}, .stroke) catch |err| switch (err) {
+                const read = path.append(self.scratch, &self.commands, data, .{}, .stroke);
+                read catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => self.commands.clearRetainingCapacity(),
                 };

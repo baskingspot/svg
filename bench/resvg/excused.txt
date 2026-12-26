@@ -1,4 +1,7 @@
+painting/stroke/control-points-clamping-1.svg resvg ignores a short curve handle, and raster follows it on purpose.
+painting/stroke/line-as-curve-2.svg resvg ignores a short curve handle, and raster follows it on purpose.
 structure/svg/negative-size.svg resvg 0.51.0 refuses this size, and its own tests skip the file.
 structure/svg/no-size.svg The image is 500 pixels wide, but resvg 0.51.0 draws 300, and its own tests skip the file.
 structure/svg/not-UTF-8-encoding.svg resvg 0.51.0 refuses the encoding, and its own tests skip the file.
+structure/svg/preserveAspectRatio=none.svg resvg rounds edges to a quarter of a pixel here, and ours are exact.
 structure/svg/zero-size.svg resvg 0.51.0 refuses this size, and its own tests skip the file.
