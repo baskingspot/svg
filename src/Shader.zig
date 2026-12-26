@@ -130,8 +130,9 @@ pub fn row(self: *const Shader, x: i32, y: i32, colors: []Color) void {
         });
         // Neighbors usually lie between the same stops. Two stops at 0 differ
         // before and after it, so do not clamp.
-        while (next < self.stops.len and self.stops[next].offset <= t) next += 1;
-        while (next > 0 and !(self.stops[next - 1].offset <= t)) next -= 1;
+        if ((next < self.stops.len and self.stops[next].offset <= t) or
+            (next > 0 and !(self.stops[next - 1].offset <= t)))
+            next = std.sort.partitionPoint(Gradient.Stop, self.stops, t, isBefore);
         color.* = if (next == 0)
             self.stops[0].color
         else if (next == self.stops.len)
@@ -143,6 +144,10 @@ pub fn row(self: *const Shader, x: i32, y: i32, colors: []Color) void {
             break :blk low.color + (high.color - low.color) * part;
         };
     }
+}
+
+fn isBefore(t: f32, stop: Gradient.Stop) bool {
+    return stop.offset <= t;
 }
 
 // The last circle through a point, where circles move and grow evenly:
@@ -235,7 +240,7 @@ test "between circles, the last one with a radius counts" {
     // At x = 3 it has two circles: 2t + t = 3 and 2t - t = 3.
     try testing.expectApproxEqAbs(3, between(3, 0, 0, .{ 2, 0 }, 1).?, 1e-9);
     // A strip of equal circles.
-    try testing.expectApproxEqAbs(1.5, between(4, 0, 1, .{ 2, 0 }, 0).?, 1e-9);
+    try testing.expectApproxEqAbs(2.5, between(4, 0, 1, .{ 2, 0 }, 0).?, 1e-9);
     try testing.expectEqual(null, between(4, 2, 1, .{ 2, 0 }, 0));
 }
 

@@ -143,6 +143,8 @@ pub const Element = struct {
     previous: ?*Element = null,
     attributes: []const xml.Attribute,
     properties: []const Property = &.{},
+    /// How often reading them again counts as an element.
+    cost: usize = 1,
     /// What Builder.zig made of path data or points, so that references share it.
     commands: ?[]const raster.Command = null,
 
@@ -281,6 +283,8 @@ const Cascade = struct {
         }
         for (self.rules) |rule| {
             if (!try css.matches(rule.selector, @as(*const Element, element), &self.work)) continue;
+            self.work = std.math.sub(u64, self.work, 4 * rule.declarations.len) catch
+                return error.LimitExceeded;
             for (rule.declarations) |declaration| try self.declare(declaration);
         }
         if (element.attribute("style")) |style| {
@@ -288,6 +292,12 @@ const Cascade = struct {
             while (declarations.next()) |declaration| try self.declare(declaration);
         }
         element.properties = try self.arena.dupe(Property, self.properties.items);
+        // References read all but the outlines each time.
+        var text: usize = 0;
+        for (element.properties) |property| {
+            if (property.key != .d and property.key != .points) text += property.value.len;
+        }
+        element.cost = 1 + text / 256;
     }
 
     fn declare(self: *Cascade, declaration: css.Declaration) !void {

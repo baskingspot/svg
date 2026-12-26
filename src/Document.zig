@@ -134,8 +134,9 @@ pub const Target = struct {
     stride: ?usize = null,
     format: Format = .rgba8,
     /// About how many pixels and edges to draw in all before it fails with
-    /// error.LimitExceeded.
-    work_max: u64 = 1 << 32,
+    /// error.LimitExceeded. By default, a billion and 1,024 times all pixels,
+    /// which takes seconds.
+    work_max: ?u64 = null,
 };
 
 /// The side of an image.
@@ -159,7 +160,10 @@ pub fn render(self: *const Document, gpa: Allocator, target: Target) RenderError
         .bottom = @intCast(height),
     });
     defer canvas.deinit(gpa);
-    var renderer: Renderer = try .init(gpa, target.work_max);
+    var renderer: Renderer = try .init(
+        gpa,
+        target.work_max orelse (1 << 30) + 1024 * canvas.box.area(),
+    );
     defer renderer.deinit();
     try renderer.draw(&self.tree.root, self.fit(width, height), .{
         .layer = &canvas,
@@ -203,10 +207,142 @@ fn write(format: Format, out: []u8, pixels: []const Layer.Pixel) void {
     }
 }
 
+const head = "<svg xmlns='http://www.w3.org/2000/svg' ";
+
+/// Compare pixels, as 0xAARRGGBB and not premultiplied, row by row.
+fn expectPixels(comptime body: []const u8, width: usize, expected: []const u32) !void {
+    var document: Document = try .parse(testing.allocator, head ++ body ++ "</svg>", .{});
+    defer document.deinit(testing.allocator);
+    const pixels = try testing.allocator.alloc(u32, expected.len);
+    defer testing.allocator.free(pixels);
+    try document.render(testing.allocator, .{
+        .pixels = @ptrCast(pixels),
+        .width = width,
+        .height = expected.len / width,
+        .format = .bgra8,
+    });
+    try testing.expectEqualSlices(u32, expected, pixels);
+}
+
+test "a group's opacity counts once where its children overlap" {
+    try expectPixels(
+        \\viewBox='0 0 3 1'><g opacity='.6'>
+        \\<rect width='2' height='1' fill='red'/><rect x='1' width='2' height='1' fill='blue'/></g>
+    , 3, &.{ 0x99ff0000, 0x990000ff, 0x990000ff });
+}
+
+test "a reference gives its own style and size to what it repeats" {
+    try expectPixels(
+        \\viewBox='0 0 4 1'><defs><symbol id='a' viewBox='0 0 2 1' fill='red'>
+        \\<rect width='1' height='1'/><rect x='1' width='50%' height='1' style='fill:currentColor'/>
+        \\</symbol></defs><use href='#a' width='2' height='1' color='blue'/>
+        \\<use href='#a' x='3' width='2' height='1' color='lime'/>
+    , 4, &.{ 0xffff0000, 0xff0000ff, 0, 0xffff0000 });
+}
+
+test "important declarations, then the style attribute, then sheets win over attributes" {
+    try expectPixels(
+        \\viewBox='0 0 4 1'><style>rect{fill:red} #b{fill:lime} #d{fill:lime !important}</style>
+        \\<g fill='blue'><path d='M0 0h1v1h-1'/><rect id='b' x='1' width='1' height='1'/>
+        \\<rect x='2' width='1' height='1' fill='blue'/>
+        \\<rect id='d' x='3' width='1' height='1' style='fill:blue'/></g>
+    , 4, &.{ 0xff0000ff, 0xff00ff00, 0xffff0000, 0xff00ff00 });
+}
+
+test "clip paths inside each other multiply" {
+    try expectPixels(
+        \\viewBox='0 0 2 2'>
+        \\<clipPath id='a'><path d='M0 0H1.5V2H0'/></clipPath>
+        \\<clipPath id='b' clip-path='url(#a)'><path d='M0 1H2V2H0'/></clipPath>
+        \\<g clip-path='url(#b)'><rect width='2' height='2'/><rect width='2' height='2'/></g>
+    , 2, &.{ 0, 0, 0xff000000, 0x80000000 });
+}
+
+test "an image of another shape has the document in its middle, and rows keep their padding" {
+    const bytes = head ++ "viewBox='0 0 1 1'><rect width='1' height='1' fill='#102030'/></svg>";
+    var document: Document = try .parse(testing.allocator, bytes, .{});
+    defer document.deinit(testing.allocator);
+    var pixels: [11]u8 = @splat(7);
+    try document.render(testing.allocator, .{
+        .pixels = &pixels,
+        .width = 3,
+        .height = 1,
+        .stride = 11,
+        .format = .a8,
+    });
+    try testing.expectEqualSlices(u8, &.{ 0, 255, 0, 7, 7, 7, 7, 7, 7, 7, 7 }, &pixels);
+    try document.render(testing.allocator, .{ .pixels = pixels[0..4], .width = 1, .height = 1 });
+    try testing.expectEqualSlices(u8, &.{ 0x10, 0x20, 0x30, 255 }, pixels[0..4]);
+    try testing.expectError(error.OutputTooSmall, document.render(testing.allocator, .{
+        .pixels = pixels[0..7],
+        .width = 1,
+        .height = 2,
+    }));
+}
+
+const everything = head ++
+    \\width='50%' viewBox='0 0 9 9'><style>.a{stroke:red}</style>
+    \\<linearGradient id='g' color-interpolation='linearRGB'><stop stop-color='red'/>
+    \\<stop offset='1'/></linearGradient><clipPath id='c'><circle r='7'/></clipPath>
+    \\<g clip-path='url(#c)' opacity='.5'><rect id='r' width='9' height='5' fill='url(#g)'/>
+    \\<path class='a' d='M0 0L9 9' stroke-dasharray='1 2' pathLength='20'/></g>
+    \\<use href='#r' fill='context-fill'/><svg x='1' width='5' height='5'><use href='#r'/></svg>
+    \\<text>a</text></svg>
+;
+
+fn drawAll(gpa: Allocator, pixels: []u8) !void {
+    var document: Document = try .parse(gpa, everything, .{});
+    defer document.deinit(gpa);
+    try testing.expectEqualDeep(Features.initOne(.text), document.unsupported);
+    try document.render(gpa, .{ .pixels = pixels, .width = 8, .height = 8 });
+}
+
+test "running out of memory leaks nothing and leaves the pixels alone" {
+    var pixels: [256]u8 = undefined;
+    var allowed: usize = 0;
+    while (true) : (allowed += 1) {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{
+            .fail_index = allowed,
+        });
+        @memset(&pixels, 7);
+        if (drawAll(failing.allocator(), &pixels)) |_| break else |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            try testing.expect(std.mem.allEqual(u8, &pixels, 7));
+        }
+    }
+    try testing.expect(!std.mem.allEqual(u8, &pixels, 7));
+}
+
+test "a small file cannot ask for endless work" {
+    const gpa = testing.allocator;
+    var laughs: std.ArrayList(u8) = .empty;
+    defer laughs.deinit(gpa);
+    try laughs.appendSlice(gpa, head ++ "viewBox='0 0 9 9'><rect id='a0' width='9' height='9'/>");
+    for (0..9) |i| {
+        try laughs.print(gpa, "<g id='a{d}'>", .{i + 1});
+        for (0..10) |_| try laughs.print(gpa, "<use href='#a{d}'/>", .{i});
+        try laughs.appendSlice(gpa, "</g>");
+    }
+    try laughs.appendSlice(gpa, "</svg>");
+    const limits: Limits = .{ .nodes = 10_000 };
+    try testing.expectError(error.LimitExceeded, parse(gpa, laughs.items, .{
+        .limits = limits,
+    }));
+
+    var document: Document = try .parse(gpa, everything, .{});
+    defer document.deinit(gpa);
+    var pixels: [256]u8 = undefined;
+    try testing.expectError(error.LimitExceeded, document.render(gpa, .{
+        .pixels = &pixels,
+        .width = 8,
+        .height = 8,
+        .work_max = 500,
+    }));
+}
+
 test {
-    _ = Builder;
     _ = Elements;
     _ = Layer;
-    _ = Renderer;
-    _ = Tree;
+    _ = @import("outline.zig");
+    _ = @import("Shader.zig");
 }

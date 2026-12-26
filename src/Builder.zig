@@ -33,8 +33,9 @@ scratch: Allocator,
 elements: *const Elements,
 options: *const Document.Options,
 unsupported: Document.Features = .empty,
-/// Elements drawn and references being followed.
+/// Elements drawn, and what else takes as long.
 nodes: usize = 0,
+/// Elements and references around the one being read.
 depth: usize = 0,
 /// Definitions where they stand, which is what they inherit from.
 scopes: std.AutoHashMapUnmanaged(*Element, *const Scope) = .empty,
@@ -42,6 +43,8 @@ gradients: std.AutoHashMapUnmanaged(*Element, Server) = .empty,
 clips: std.AutoHashMapUnmanaged(*Element, Cached) = .empty,
 /// Room for the path being read.
 commands: std.ArrayList(raster.Command) = .empty,
+/// And for its dashes.
+dashes: std.ArrayList(f64) = .empty,
 
 const Cached = struct { view: [2]f64, clip: ?*const Tree.Clip };
 
@@ -299,8 +302,7 @@ fn add(
         .foreignObject => {},
         else => return,
     }
-    self.nodes += 1;
-    if (self.nodes > self.options.limits.nodes) return error.LimitExceeded;
+    try self.count(e.cost);
     try self.enter();
     defer self.depth -= 1;
     const scope: Scope = .init(self, e, up);
@@ -328,6 +330,11 @@ fn add(
         else => try self.shape(&scope, state, &frame),
     }
     try self.close(&frame, &scope, state, parent);
+}
+
+fn count(self: *Builder, nodes: usize) !void {
+    self.nodes += nodes;
+    if (self.nodes > self.options.limits.nodes) return error.LimitExceeded;
 }
 
 fn enter(self: *Builder) !void {
@@ -391,6 +398,7 @@ fn clipOf(self: *const Builder, scope: *const Scope, state: *const State) ?*Elem
 
 /// Null if the clip path is broken or lets nothing through.
 fn clip(self: *Builder, e: *Element, around: *const State, object: *Tree.Group) Error!?*Tree.Clip {
+    try self.count(e.cost);
     try self.enter();
     defer self.depth -= 1;
     const scope = try self.place(e);
@@ -593,6 +601,8 @@ fn shape(self: *Builder, scope: *const Scope, state: *const State, frame: *Frame
     if (state.clipping and (!style.visible or scope.element.tag == .line)) return;
     const commands = try self.outlineOf(scope, state);
     if (commands.len < 2) return;
+    // References measure a path again.
+    try self.count(commands.len / 64);
     // A path beyond all numbers draws nothing.
     const hull = outline.box(commands, .hull) orelse return;
     const node = try self.pathNode(commands, hull);
@@ -721,7 +731,8 @@ fn stroke(
         .miter_limit = style.miter_limit,
     };
     const written = style.dashes orelse return result;
-    var dashes: std.ArrayList(f64) = .empty;
+    const dashes = &self.dashes;
+    dashes.clearRetainingCapacity();
     var lengths: value.Lengths = .init(written.text);
     var sum: f64 = 0;
     while (lengths.next() catch null) |item| {
@@ -732,7 +743,7 @@ fn stroke(
         ) / radius;
         if (length < 0) return result;
         sum += length;
-        try dashes.append(self.arena, length);
+        try dashes.append(self.scratch, length);
     }
     if (sum == 0 or !math.isFinite(sum)) return result;
     result.dash_offset = resolve(style.dash_offset, .@"stroke-dashoffset", state.view) / radius;
@@ -746,14 +757,15 @@ fn stroke(
                 break;
             };
             dashes.clearRetainingCapacity();
-            try dashes.appendSlice(self.arena, &.{ 0, actual + 1 });
+            try dashes.appendSlice(self.scratch, &.{ 0, actual + 1 });
         } else {
             const scale = actual * radius / own;
             for (dashes.items) |*dash| dash.* *= scale;
             result.dash_offset *= scale;
         }
     };
-    result.dashes = dashes.items;
+    try self.count(dashes.items.len / 16);
+    result.dashes = try self.arena.dupe(f64, dashes.items);
     return result;
 }
 
@@ -1001,8 +1013,7 @@ fn readStops(self: *Builder, e: *Element) Error![]const Shader.Gradient.Stop {
     var previous: f64 = 0;
     while (it) |child| : (it = child.next) {
         if (child.tag != .stop) continue;
-        self.nodes += 1;
-        if (self.nodes > self.options.limits.nodes) return error.LimitExceeded;
+        try self.count(child.cost);
         const scope: Scope = .init(self, child, around);
         if (value.length(child.get(.offset) orelse "")) |offset| switch (offset.unit) {
             .none => previous = offset.number,

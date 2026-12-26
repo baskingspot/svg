@@ -37,6 +37,9 @@ pub fn deinit(self: *Renderer) void {
     self.* = undefined;
 }
 
+/// What going to another node costs at least.
+const step = 64;
+
 /// Where to draw, and how much of it shows.
 pub const Target = struct {
     layer: *const Layer,
@@ -121,14 +124,17 @@ fn children(
     target: Target,
 ) Error!void {
     var it = group.first;
-    while (it) |node| : (it = node.next) switch (node.content) {
-        .group => |*inner| try self.draw(inner, transform, target),
-        .path => |*path| {
-            if (path.stroke_first) try self.stroke(path, transform, target);
-            try self.fill(path, transform, target);
-            if (!path.stroke_first) try self.stroke(path, transform, target);
-        },
-    };
+    while (it) |node| : (it = node.next) {
+        try self.spend(step);
+        switch (node.content) {
+            .group => |*inner| try self.draw(inner, transform, target),
+            .path => |*path| {
+                if (path.stroke_first) try self.stroke(path, transform, target);
+                try self.fill(path, transform, target);
+                if (!path.stroke_first) try self.stroke(path, transform, target);
+            },
+        }
+    }
 }
 
 fn fill(
@@ -220,32 +226,35 @@ fn clipMask(self: *Renderer, clip: *const Tree.Clip, transform: Transform, box: 
 /// Show what the shapes in a group cover too.
 fn unite(self: *Renderer, group: *const Tree.Group, transform: Transform, mask: *Mask) Error!void {
     var it = group.first;
-    while (it) |node| : (it = node.next) switch (node.content) {
-        .path => |*path| {
-            const all = fillBox(path, transform) orelse continue;
-            const box = mask.box.meet(all) orelse continue;
-            const part: Part = .{ .fill = path.fill.?.rule };
-            const levels = try self.cover(path, transform, part, box) orelse continue;
-            mask.unite(&.{ .box = box, .levels = levels });
-        },
-        .group => |*inner| {
-            const own = transform.multiply(inner.transform);
-            const clip = inner.clip orelse {
-                try self.unite(inner, own, mask);
-                continue;
-            };
-            const all = Rect.around((inner.ink orelse continue).map(own)) orelse continue;
-            const box = mask.box.meet(all) orelse continue;
-            try self.spend(box.area());
-            var part: Mask = try .init(self.gpa, box);
-            defer part.deinit(self.gpa);
-            try self.unite(inner, own, &part);
-            var shown = try self.clipMask(clip, own, box);
-            defer shown.deinit(self.gpa);
-            part.intersect(&shown);
-            mask.unite(&part);
-        },
-    };
+    while (it) |node| : (it = node.next) {
+        try self.spend(step);
+        switch (node.content) {
+            .path => |*path| {
+                const all = fillBox(path, transform) orelse continue;
+                const box = mask.box.meet(all) orelse continue;
+                const part: Part = .{ .fill = path.fill.?.rule };
+                const levels = try self.cover(path, transform, part, box) orelse continue;
+                mask.unite(&.{ .box = box, .levels = levels });
+            },
+            .group => |*inner| {
+                const own = transform.multiply(inner.transform);
+                const clip = inner.clip orelse {
+                    try self.unite(inner, own, mask);
+                    continue;
+                };
+                const all = Rect.around((inner.ink orelse continue).map(own)) orelse continue;
+                const box = mask.box.meet(all) orelse continue;
+                try self.spend(box.area());
+                var part: Mask = try .init(self.gpa, box);
+                defer part.deinit(self.gpa);
+                try self.unite(inner, own, &part);
+                var shown = try self.clipMask(clip, own, box);
+                defer shown.deinit(self.gpa);
+                part.intersect(&shown);
+                mask.unite(&part);
+            },
+        }
+    }
 }
 
 /// The pixels of a group that is one rectangle along their edges.
@@ -283,7 +292,8 @@ fn cover(
     var own = transform;
     own.e -= @floatFromInt(box.left);
     own.f -= @floatFromInt(box.top);
-    try self.spend(box.area() + path.commands.len);
+    // Even the smallest path takes as long as some pixels.
+    try self.spend(64 + box.area() + path.commands.len);
     try self.place(path.commands, own, part == .fill);
     if (self.levels.capacity < box.area()) {
         self.levels.clearRetainingCapacity();
@@ -304,8 +314,11 @@ fn cover(
     result catch |err| switch (err) {
         error.InvalidPath => return null,
         error.OutOfMemory => |e| return e,
-        // The mask is within the limits.
-        error.PathCapacity, error.InvalidMask => return error.LimitExceeded,
+        // As in resvg, one that falls into too many dashes draws nothing.
+        error.PathCapacity => if (part == .stroke and part.stroke.dashes.len != 0) {
+            return null;
+        } else return error.LimitExceeded,
+        error.InvalidMask => return error.LimitExceeded,
     };
     try self.spend(self.scratch.cost());
     // Without smoothing a pixel is part of the shape or not.
