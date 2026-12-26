@@ -9,13 +9,15 @@ const testing = std.testing;
 const raster = @import("raster");
 
 const Gradient = @import("Gradient.zig");
+const xml = @import("icon_xml.zig");
 const Input = @import("Input.zig");
 const path = @import("path.zig");
 const shapes = @import("shapes.zig");
 const Transform = @import("Transform.zig");
-const xml = @import("xml.zig");
 
 pub const side_max = raster.side_max;
+
+pub const Document = @import("Document.zig");
 
 // Breeze draws whole world maps and screenshots as one path.
 const commands_max = 3072;
@@ -1944,5 +1946,8 @@ test "unsupported effects after valid artwork leave caller pixels untouched" {
 }
 
 test {
+    _ = @import("css.zig");
     _ = @import("search_test.zig");
+    _ = @import("value.zig");
+    _ = @import("xml.zig");
 }

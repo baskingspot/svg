@@ -38,15 +38,3 @@ wrong too.
 resvg's 0.51.0 binary passes for all files but the excused ones and
 `text/font/simple-case.svg`. A color that is off by 24 or less passes, as does a
 mistake in fewer pixels than the limits.
-
-## Switching to `Document`
-
-The score measures the old icon renderer until `Document` can draw. That one
-stops at 256 pixels, so [`old_raster.zig`](old_raster.zig) raises its limit to the
-size of the images. To switch:
-
-1. Let `draw` in [`renderer.zig`](renderer.zig) call `Document.parse` and
-   `render` with `.bgra8_premul`, and return an error if `unsupported` is not empty.
-2. In [`build.zig`](build.zig), replace the module `svg` with the one line that the
-   comment there gives, and delete `old_raster.zig`.
-3. Run `just score`. Files that only the old renderer matches make it fail.

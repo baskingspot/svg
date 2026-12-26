@@ -1,0 +1,1179 @@
+//! Turns the elements of a document into the tree that Renderer.zig draws. It
+//! inherits styles from the top down, follows references and resolves every
+//! length, so a `<use>` needs no copy of what it repeats. Where SVG leaves a
+//! mistake open, do what resvg does.
+
+const std = @import("std");
+const math = std.math;
+const mem = std.mem;
+const Allocator = mem.Allocator;
+
+const raster = @import("raster");
+
+const Document = @import("Document.zig");
+const Elements = @import("Elements.zig");
+const Element = Elements.Element;
+const Key = Elements.Key;
+const outline = @import("outline.zig");
+const path = @import("path.zig");
+const Shader = @import("Shader.zig");
+const Transform = @import("Transform.zig");
+const Tree = @import("Tree.zig");
+const Box = Tree.Box;
+const value = @import("value.zig");
+
+const Builder = @This();
+
+pub const Error = Allocator.Error || error{LimitExceeded};
+
+/// For the tree.
+arena: Allocator,
+/// For what the tree does not need.
+scratch: Allocator,
+elements: *const Elements,
+options: *const Document.Options,
+unsupported: Document.Features = .empty,
+/// Elements drawn and references being followed.
+nodes: usize = 0,
+depth: usize = 0,
+/// Definitions where they stand, which is what they inherit from.
+scopes: std.AutoHashMapUnmanaged(*Element, *const Scope) = .empty,
+gradients: std.AutoHashMapUnmanaged(*Element, Server) = .empty,
+clips: std.AutoHashMapUnmanaged(*Element, Cached) = .empty,
+/// Room for the path being read.
+commands: std.ArrayList(raster.Command) = .empty,
+
+const Cached = struct { view: [2]f64, clip: ?*const Tree.Clip };
+
+/// An element that is drawn or that defines something, with what it inherits.
+pub const Scope = struct {
+    element: *Element,
+    up: ?*const Scope,
+    style: Style,
+
+    fn init(self: *const Builder, element: *Element, up: ?*const Scope) Scope {
+        return .{
+            .element = element,
+            .up = up,
+            .style = .init(self, element, if (up) |scope| &scope.style else null),
+        };
+    }
+
+    /// A property that is not inherited, except by asking for it.
+    fn get(scope: *const Scope, key: Key) ?[]const u8 {
+        var it = scope;
+        while (true) {
+            const text = it.element.get(key) orelse return null;
+            if (!mem.eql(u8, text, "inherit")) return text;
+            it = it.up orelse return null;
+        }
+    }
+
+    fn isWithin(scope: *const Scope, element: *const Element) bool {
+        var it: ?*const Scope = scope;
+        while (it) |around| : (it = around.up) if (around.element == element) return true;
+        return false;
+    }
+};
+
+/// The inherited properties.
+const Style = struct {
+    color: value.Color,
+    font_size: f64,
+    fill: value.Paint = .{ .color = black },
+    fill_opacity: f32 = 1,
+    fill_rule: raster.Rule = .nonzero,
+    clip_rule: raster.Rule = .nonzero,
+    stroke: value.Paint = .none,
+    stroke_opacity: f32 = 1,
+    /// Lengths here are in user units or percent.
+    stroke_width: value.Length = .{ .number = 1 },
+    cap: raster.Cap = .butt,
+    join: raster.Join = .miter,
+    miter_limit: f64 = 4,
+    /// As written, with the font size where it stands.
+    dashes: ?struct { text: []const u8, font_size: f64 } = null,
+    dash_offset: value.Length = .{ .number = 0 },
+    stroke_first: bool = false,
+    visible: bool = true,
+    smooth: bool = true,
+    linear_light: bool = false,
+    marked: bool = false,
+
+    fn init(self: *const Builder, element: *const Element, inherited: ?*const Style) Style {
+        const initial: Style = .{
+            .color = @bitCast(self.options.current_color),
+            .font_size = self.options.font_size,
+        };
+        var style = if (inherited) |around| around.* else initial;
+        if (element.get(.@"font-size")) |text| style.font_size = fontSize(text, style.font_size);
+        // An invalid value counts as the initial one instead of being ignored.
+        for (element.properties) |property| {
+            const text = property.value;
+            if (mem.eql(u8, text, "inherit")) continue;
+            switch (property.key) {
+                .color => style.color = switch (value.color(text) orelse
+                    value.ColorValue{ .color = initial.color }) {
+                    .current => style.color,
+                    .color => |color| color,
+                },
+                .fill => style.fill = value.paint(text) orelse initial.fill,
+                .@"fill-opacity" => style.fill_opacity = opacity(text),
+                .@"fill-rule" => style.fill_rule = rule(text),
+                .@"clip-rule" => style.clip_rule = rule(text),
+                .stroke => style.stroke = value.paint(text) orelse .none,
+                .@"stroke-opacity" => style.stroke_opacity = opacity(text),
+                .@"stroke-width" => style.stroke_width = style.length(text) orelse
+                    initial.stroke_width,
+                .@"stroke-linecap" => style.cap = std.meta.stringToEnum(raster.Cap, text) orelse
+                    .butt,
+                .@"stroke-linejoin" => style.join = std.meta.stringToEnum(raster.Join, text) orelse
+                    .miter,
+                .@"stroke-miterlimit" => style.miter_limit = @max(
+                    1,
+                    value.number(text) orelse initial.miter_limit,
+                ),
+                .@"stroke-dasharray" => style.dashes = if (mem.eql(u8, text, "none")) null else .{
+                    .text = text,
+                    .font_size = style.font_size,
+                },
+                .@"stroke-dashoffset" => style.dash_offset = style.length(text) orelse
+                    initial.dash_offset,
+                .@"paint-order" => {
+                    const order = value.paintOrder(text);
+                    style.stroke_first = mem.findScalar(value.Layer, &order, .stroke).? <
+                        mem.findScalar(value.Layer, &order, .fill).?;
+                },
+                .visibility => style.visible = !isOneOf(text, &.{ "hidden", "collapse" }),
+                .@"shape-rendering" => style.smooth = !isOneOf(
+                    text,
+                    &.{ "optimizeSpeed", "crispEdges" },
+                ),
+                .@"color-interpolation" => style.linear_light = mem.eql(u8, text, "linearRGB"),
+                .@"marker-start", .@"marker-mid", .@"marker-end" => {
+                    const id = value.url(text) orelse continue;
+                    if (self.elements.ids.get(id) != null) style.marked = true;
+                },
+                else => {},
+            }
+        }
+        return style;
+    }
+
+    fn length(style: *const Style, text: []const u8) ?value.Length {
+        return absolute(value.length(text) orelse return null, style.font_size);
+    }
+};
+
+const black: value.Color = .{ .r = 0, .g = 0, .b = 0 };
+
+/// What the content of an element depends on besides its style.
+pub const State = struct {
+    /// Width and height that percentages refer to.
+    view: [2]f64,
+    /// What a `<use>` asks of the `<svg>` it refers to.
+    use_size: [2]?f64 = .{ null, null },
+    /// Whether this is in a clip path, where only the shapes count.
+    clipping: bool = false,
+    /// What context-fill and context-stroke refer to.
+    context: ?*Context = null,
+    /// Definitions that led here. One of them again is a circle.
+    within: ?*const Definition = null,
+};
+
+const Definition = struct { element: *const Element, up: ?*const Definition };
+
+/// The element around content that may take its paint.
+pub const Context = struct {
+    scope: *const Scope,
+    state: *const State,
+    transform: Transform,
+    /// Gradients that fill the element's box, which only its content decides.
+    late: std.ArrayList(struct {
+        gradient: *Shader.Gradient,
+        transform: Transform,
+        path: *Tree.Path,
+        use: path.Use,
+    }) = .empty,
+};
+
+/// A group whose children are still coming.
+pub const Frame = struct {
+    group: Tree.Group = .{},
+    /// From the units of the children to those of the outermost group.
+    transform: Transform = .{},
+};
+
+pub fn build(self: *Builder) (Error || error{InvalidSize})!Tree {
+    const root = self.elements.root;
+    const scope: Scope = .init(self, root, null);
+    const size = try self.rootSize(&scope);
+    const view = viewBox(root) orelse
+        value.ViewBox{ .x = 0, .y = 0, .width = size.width, .height = size.height };
+    var top: Frame = .{};
+    if (self.isShown(&scope)) {
+        const around: State = .{ .view = .{ size.width, size.height } };
+        const state: State = .{ .view = .{ view.width, view.height } };
+        top.transform = self.transformOf(&scope, .transform, &around)
+            .multiply(fit(view, aspectRatio(root), size.width, size.height));
+        top.group.transform = top.transform;
+        if (scope.get(.@"background-color")) |text| if (value.color(text)) |color| {
+            const area: Box = .{
+                .left = view.x,
+                .top = view.y,
+                .right = view.x + view.width,
+                .bottom = view.y + view.height,
+            };
+            const node = try self.pathNode(try outline.rect(self.arena, area, 0, 0), area);
+            node.content.path.fill = .{ .paint = .{ .color = switch (color) {
+                .current => scope.style.color,
+                .color => |own| own,
+            } } };
+            top.group.append(node);
+        };
+        var frame: Frame = .{ .transform = top.transform };
+        try self.children(&scope, &state, &frame);
+        try self.close(&frame, &scope, &state, &top);
+        top.group.close();
+    }
+    var result: Tree = .{
+        .root = top.group,
+        .width = @floatCast(size.width),
+        .height = @floatCast(size.height),
+    };
+    // Without any size the content decides, as in resvg.
+    if (size.open) if (top.group.box()) |box| {
+        const all = box.map(top.group.transform);
+        if (all.right > 0 and all.bottom > 0) {
+            result.width = @floatCast(all.right);
+            result.height = @floatCast(all.bottom);
+        }
+    };
+    if (!isSize(result.width) or !isSize(result.height)) return error.InvalidSize;
+    return result;
+}
+
+const Size = struct { width: f64, height: f64, open: bool = false };
+
+fn rootSize(self: *Builder, scope: *const Scope) !Size {
+    const e = scope.element;
+    const fallback: [2]f64 = .{ 100, 100 };
+    const box = viewBox(e);
+    const state: State = .{ .view = if (box) |b| .{ b.width, b.height } else fallback };
+    const width = self.lengthOf(scope, .width, &state);
+    const height = self.lengthOf(scope, .height, &state);
+    var size: Size = .{
+        .width = width orelse state.view[0],
+        .height = height orelse state.view[1],
+    };
+    if (box) |b| {
+        // The box also has a shape, which decides what the file leaves out.
+        if (width != null and height == null) size.height = b.height * size.width / b.width;
+        if (width == null and height != null) size.width = b.width * size.height / b.height;
+    } else size.open = isRelative(e, .width) or isRelative(e, .height);
+    if (!isSize(size.width) or !isSize(size.height)) return error.InvalidSize;
+    return size;
+}
+
+fn isRelative(element: *const Element, key: Key) bool {
+    const length = value.length(element.get(key) orelse return true) orelse return true;
+    return length.unit == .percent;
+}
+
+fn children(self: *Builder, scope: *const Scope, state: *const State, frame: *Frame) Error!void {
+    var it = scope.element.first;
+    while (it) |child| : (it = child.next) try self.add(child, scope, state, frame);
+}
+
+/// Add what an element draws to the group around it.
+fn add(
+    self: *Builder,
+    e: *Element,
+    up: *const Scope,
+    state: *const State,
+    parent: *Frame,
+) Error!void {
+    switch (e.tag) {
+        .a, .g, .svg, .@"switch" => if (state.clipping) return,
+        .circle, .ellipse, .image, .line, .path, .polygon, .polyline, .rect, .text, .use => {},
+        .foreignObject => {},
+        else => return,
+    }
+    self.nodes += 1;
+    if (self.nodes > self.options.limits.nodes) return error.LimitExceeded;
+    try self.enter();
+    defer self.depth -= 1;
+    const scope: Scope = .init(self, e, up);
+    if (!self.isShown(&scope)) return;
+    switch (e.tag) {
+        .use => return self.useElement(&scope, state, parent),
+        .svg => return self.svgElement(&scope, state, parent),
+        // These go into a group like the shapes below once we can draw them.
+        .image => return self.unsupported.insert(.image),
+        .text => return self.unsupported.insert(.text),
+        .foreignObject => return self.unsupported.insert(.foreign_object),
+        else => {},
+    }
+    var frame = self.open(&scope, state, parent);
+    switch (e.tag) {
+        .a, .g => try self.children(&scope, state, &frame),
+        .@"switch" => {
+            var it = e.first;
+            while (it) |child| : (it = child.next) {
+                if (child.tag == .unknown or !self.passes(child)) continue;
+                try self.add(child, &scope, state, &frame);
+                break;
+            }
+        },
+        else => try self.shape(&scope, state, &frame),
+    }
+    try self.close(&frame, &scope, state, parent);
+}
+
+fn enter(self: *Builder) !void {
+    if (self.depth == self.options.limits.depth) return error.LimitExceeded;
+    self.depth += 1;
+}
+
+fn open(self: *Builder, scope: *const Scope, state: *const State, parent: *const Frame) Frame {
+    const transform = self.transformOf(scope, .transform, state);
+    return within(parent, transform);
+}
+
+fn within(parent: *const Frame, transform: Transform) Frame {
+    return .{
+        .group = .{ .transform = transform },
+        .transform = parent.transform.multiply(transform),
+    };
+}
+
+/// Apply the effects of an element to all that it draws, and add that to its parent.
+fn close(
+    self: *Builder,
+    frame: *Frame,
+    scope: *const Scope,
+    state: *const State,
+    parent: *Frame,
+) Error!void {
+    const group = &frame.group;
+    group.close();
+    if (!state.clipping) {
+        if (scope.get(.opacity)) |text| group.opacity = opacity(text);
+        group.isolate = mem.eql(u8, scope.get(.isolation) orelse "", "isolate");
+        if (scope.get(.@"mix-blend-mode")) |mode|
+            if (!mem.eql(u8, mode, "normal")) self.unsupported.insert(.blend_mode);
+        if (self.linked(scope.get(.mask))) |mask|
+            if (mask.tag == .mask) self.unsupported.insert(.mask);
+        if (scope.get(.filter)) |filter|
+            if (!mem.eql(u8, filter, "none")) self.unsupported.insert(.filter);
+    }
+    // One that is not there does nothing, but a broken one hides the element.
+    if (self.clipOf(scope, state)) |definition|
+        group.clip = try self.clip(definition, state, group) orelse return;
+    if (group.isPlain() and group.transform.isIdentity()) return parent.group.adopt(group);
+    if (group.first == null) return;
+    const node = try self.arena.create(Tree.Node);
+    node.* = .{ .content = .{ .group = group.* } };
+    parent.group.append(node);
+}
+
+fn linked(self: *const Builder, text: ?[]const u8) ?*Element {
+    return self.elements.ids.get(value.url(text orelse return null) orelse return null);
+}
+
+fn clipOf(self: *const Builder, scope: *const Scope, state: *const State) ?*Element {
+    const definition = self.linked(scope.get(.@"clip-path")) orelse return null;
+    if (definition.tag != .clipPath) return null;
+    var it = state.within;
+    while (it) |around| : (it = around.up) if (around.element == definition) return null;
+    return definition;
+}
+
+/// Null if the clip path is broken or lets nothing through.
+fn clip(self: *Builder, e: *Element, around: *const State, object: *Tree.Group) Error!?*Tree.Clip {
+    try self.enter();
+    defer self.depth -= 1;
+    const scope = try self.place(e);
+    const definition: Definition = .{ .element = e, .up = around.within };
+    const state: State = .{ .view = around.view, .clipping = true, .within = &definition };
+    var result: Tree.Clip = .{ .root = .{} };
+    if (e.get(.transform)) |text| {
+        if (!isRegular(value.transform(text) orelse return null)) return null;
+        result.transform = self.transformOf(scope, .transform, around);
+    }
+    const boxed = mem.eql(u8, e.get(.clipPathUnits) orelse "", "objectBoundingBox");
+    if (boxed) {
+        const box = object.box() orelse return null;
+        if (!box.hasArea()) return null;
+        result.transform = result.transform.multiply(box.transform());
+    }
+    const next = self.clipOf(scope, &state);
+    if (next) |other| result.clip = try self.clip(other, &state, object) orelse return null;
+    // Many shapes often share one.
+    const shared = !boxed and next == null;
+    if (shared) if (self.clips.get(e)) |known| if (mem.eql(f64, &known.view, &state.view))
+        return @constCast(known.clip);
+    var frame: Frame = .{};
+    try self.children(scope, &state, &frame);
+    frame.group.close();
+    result.root = frame.group;
+    var found: ?*Tree.Clip = null;
+    if (result.root.first != null) {
+        found = try self.arena.create(Tree.Clip);
+        found.?.* = result;
+    }
+    if (shared) try self.clips.put(self.scratch, e, .{ .view = state.view, .clip = found });
+    return found;
+}
+
+/// A definition inherits from the elements around it, not from what refers to it.
+fn place(self: *Builder, e: *Element) Error!*const Scope {
+    if (self.scopes.get(e)) |known| return known;
+    // Go down again from the closest element that is known.
+    var unknown: std.ArrayList(*Element) = .empty;
+    defer unknown.deinit(self.scratch);
+    var known: ?*const Scope = null;
+    var it: ?*Element = e;
+    while (it) |around| : (it = around.up) {
+        known = self.scopes.get(around);
+        if (known != null) break;
+        try unknown.append(self.scratch, around);
+    }
+    while (unknown.pop()) |next| {
+        const scope = try self.scratch.create(Scope);
+        scope.* = .init(self, next, known);
+        try self.scopes.put(self.scratch, next, scope);
+        known = scope;
+    }
+    return known.?;
+}
+
+// References and viewports.
+
+fn useElement(self: *Builder, scope: *const Scope, state: *const State, parent: *Frame) Error!void {
+    const target = self.elements.ids.get(
+        value.href(scope.element.get(.href) orelse return) orelse return,
+    ) orelse return;
+    if (scope.isWithin(target)) return;
+    var inner = state.*;
+    inner.use_size = .{ null, null };
+    const x = self.lengthOf(scope, .x, state) orelse 0;
+    const y = self.lengthOf(scope, .y, state) orelse 0;
+    var frame = self.open(scope, state, parent);
+    var context: Context = .{ .scope = scope, .state = state, .transform = frame.transform };
+    if (target.tag == .symbol) {
+        if (state.clipping) return;
+        const symbol: Scope = .init(self, target, scope);
+        var size: [2]f64 = undefined;
+        for (&size, [_]Key{ .width, .height }, state.view) |*side, key, all| {
+            const own = if (scope.element.has(key)) scope else &symbol;
+            side.* = self.lengthOf(own, key, state) orelse all;
+        }
+        const left = x + (self.lengthOf(&symbol, .x, state) orelse 0);
+        const top = y + (self.lengthOf(&symbol, .y, state) orelse 0);
+        inner.context = &context;
+        if (isSize(size[0]) and isSize(size[1])) {
+            inner.view = size;
+            if (clipsContent(&symbol)) frame.group.clip = try self.viewport(left, top, size);
+        }
+        // The viewport goes around the effects of the reference, and those of
+        // the symbol are inside.
+        var middle = within(&frame, .{});
+        var content = within(&middle, (Transform{ .e = left, .f = top })
+            .multiply(viewTransform(target, size)));
+        context.transform = middle.transform;
+        try self.children(&symbol, &inner, &content);
+        try self.close(&content, &symbol, &inner, &middle);
+        try self.finish(&context, &middle.group);
+        try self.close(&middle, scope, state, &frame);
+        return self.wrap(&frame, parent);
+    }
+    frame = within(parent, frame.group.transform.multiply(.{ .e = x, .f = y }));
+    context.transform = frame.transform;
+    inner.context = &context;
+    for (&inner.use_size, [_]Key{ .width, .height }) |*side, key|
+        side.* = self.lengthOf(scope, key, state);
+    try self.add(target, scope, &inner, &frame);
+    try self.finish(&context, &frame.group);
+    try self.close(&frame, scope, state, parent);
+}
+
+fn svgElement(self: *Builder, scope: *const Scope, state: *const State, parent: *Frame) Error!void {
+    const e = scope.element;
+    const x = self.lengthOf(scope, .x, state) orelse 0;
+    const y = self.lengthOf(scope, .y, state) orelse 0;
+    var size: [2]f64 = undefined;
+    for (&size, state.use_size, [_]Key{ .width, .height }, state.view) |*side, use, key, all|
+        side.* = use orelse self.lengthOf(scope, key, state) orelse all;
+    var inner = state.*;
+    inner.use_size = .{ null, null };
+    const valid = isSize(size[0]) and isSize(size[1]);
+    if (viewBox(e)) |view| {
+        inner.view = .{ view.width, view.height };
+    } else if (valid) inner.view = size;
+    var frame = self.open(scope, state, parent);
+    // One without a size is as large as the viewport around it, which clips already.
+    const sized = state.use_size[0] != null or state.use_size[1] != null or
+        (e.has(.width) and e.has(.height));
+    if (valid and sized and clipsContent(scope))
+        frame.group.clip = try self.viewport(x, y, size);
+    var content = within(&frame, (Transform{ .e = x, .f = y }).multiply(viewTransform(e, size)));
+    try self.children(scope, &inner, &content);
+    try self.close(&content, scope, state, &frame);
+    try self.wrap(&frame, parent);
+}
+
+// Close a group that no element stands for.
+fn wrap(self: *Builder, frame: *Frame, parent: *Frame) Error!void {
+    if (frame.group.first == null) return;
+    frame.group.close();
+    const node = try self.arena.create(Tree.Node);
+    node.* = .{ .content = .{ .group = frame.group } };
+    parent.group.append(node);
+}
+
+fn viewport(self: *Builder, x: f64, y: f64, size: [2]f64) Error!*const Tree.Clip {
+    const box: Box = .{ .left = x, .top = y, .right = x + size[0], .bottom = y + size[1] };
+    const node = try self.pathNode(try outline.rect(self.arena, box, 0, 0), box);
+    node.content.path.is_rect = true;
+    node.content.path.fill = .{ .paint = .{ .color = black } };
+    const result = try self.arena.create(Tree.Clip);
+    result.* = .{ .root = .{} };
+    result.root.append(node);
+    result.root.close();
+    return result;
+}
+
+fn clipsContent(scope: *const Scope) bool {
+    return !isOneOf(scope.get(.overflow) orelse return true, &.{ "visible", "auto" });
+}
+
+fn viewTransform(e: *const Element, size: [2]f64) Transform {
+    if (!isSize(size[0]) or !isSize(size[1])) return .{};
+    return fit(viewBox(e) orelse return .{}, aspectRatio(e), size[0], size[1]);
+}
+
+fn viewBox(e: *const Element) ?value.ViewBox {
+    const box = value.viewBox(e.get(.viewBox) orelse return null) orelse return null;
+    return if (isSize(box.width) and isSize(box.height)) box else null;
+}
+
+fn aspectRatio(e: *const Element) value.AspectRatio {
+    return value.aspectRatio(e.get(.preserveAspectRatio) orelse "") orelse .{};
+}
+
+/// From a view box to a viewport of the given size at the origin.
+pub fn fit(box: value.ViewBox, aspect: value.AspectRatio, width: f64, height: f64) Transform {
+    var x = width / box.width;
+    var y = height / box.height;
+    switch (aspect.fit) {
+        .none => {},
+        .meet => x = @min(x, y),
+        .slice => x = @max(x, y),
+    }
+    if (aspect.fit != .none) y = x;
+    const left = (width - box.width * x) * share(aspect.x);
+    const top = (height - box.height * y) * share(aspect.y);
+    const offset: [2]f64 = if (aspect.fit == .none) .{ 0, 0 } else .{ left, top };
+    return .{ .a = x, .d = y, .e = offset[0] - box.x * x, .f = offset[1] - box.y * y };
+}
+
+fn share(alignment: value.Align) f64 {
+    return switch (alignment) {
+        .min => 0,
+        .mid => 0.5,
+        .max => 1,
+    };
+}
+
+// Shapes and their paint.
+
+fn shape(self: *Builder, scope: *const Scope, state: *const State, frame: *Frame) Error!void {
+    const style = &scope.style;
+    if (state.clipping and (!style.visible or scope.element.tag == .line)) return;
+    const commands = try self.outlineOf(scope, state);
+    if (commands.len < 2) return;
+    // A path beyond all numbers draws nothing.
+    const hull = outline.box(commands, .hull) orelse return;
+    const node = try self.pathNode(commands, hull);
+    const p = &node.content.path;
+    p.smooth = style.smooth;
+    p.stroke_first = style.stroke_first;
+    frame.group.append(node);
+    if (state.clipping) {
+        p.fill = .{ .paint = .{ .color = black }, .rule = style.clip_rule };
+        return;
+    }
+    if (!style.visible) return;
+    const mark: Mark = .{ .path = p, .transform = frame.transform };
+    if (try self.paint(scope, state, mark, .fill)) |found| p.fill = .{
+        .paint = found,
+        .opacity = style.fill_opacity,
+        .rule = style.fill_rule,
+    };
+    if (try self.stroke(scope, state, commands)) |pen| {
+        p.stroke = pen;
+        p.stroke = if (try self.paint(scope, state, mark, .stroke)) |found| blk: {
+            var result = pen;
+            result.paint = found;
+            break :blk result;
+        } else null;
+    }
+    if (style.marked) self.unsupported.insert(.marker);
+    if (scope.get(.@"vector-effect")) |effect|
+        if (p.stroke != null and !mem.eql(u8, effect, "none"))
+            self.unsupported.insert(.vector_effect);
+}
+
+fn pathNode(self: *Builder, commands: []const raster.Command, hull: Box) Error!*Tree.Node {
+    const node = try self.arena.create(Tree.Node);
+    node.* = .{ .content = .{ .path = .{ .commands = commands, .hull = hull } } };
+    return node;
+}
+
+fn outlineOf(
+    self: *Builder,
+    scope: *const Scope,
+    state: *const State,
+) Error![]const raster.Command {
+    const e = scope.element;
+    switch (e.tag) {
+        .path, .polygon, .polyline => {
+            // The same in every place, however often a reference repeats it.
+            if (e.commands) |known| return known;
+            if (e.tag == .path) {
+                self.commands.clearRetainingCapacity();
+                const data = e.get(.d) orelse "";
+                path.append(self.scratch, &self.commands, data, .{}, .stroke) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => self.commands.clearRetainingCapacity(),
+                };
+                e.commands = try self.arena.dupe(raster.Command, self.commands.items);
+            } else {
+                const text = e.get(.points) orelse "";
+                e.commands = try outline.points(self.arena, text, e.tag == .polygon);
+            }
+            return e.commands.?;
+        },
+        .line => return outline.line(
+            self.arena,
+            self.lengthOf(scope, .x1, state) orelse 0,
+            self.lengthOf(scope, .y1, state) orelse 0,
+            self.lengthOf(scope, .x2, state) orelse 0,
+            self.lengthOf(scope, .y2, state) orelse 0,
+        ),
+        .rect => {
+            const width = self.lengthOf(scope, .width, state) orelse 0;
+            const height = self.lengthOf(scope, .height, state) orelse 0;
+            if (!isSize(width) or !isSize(height)) return &.{};
+            const x = self.lengthOf(scope, .x, state) orelse 0;
+            const y = self.lengthOf(scope, .y, state) orelse 0;
+            const box: Box = .{ .left = x, .top = y, .right = x + width, .bottom = y + height };
+            const rx, const ry = self.radii(scope, state);
+            return outline.rect(self.arena, box, @min(rx, width / 2), @min(ry, height / 2));
+        },
+        .circle, .ellipse => {
+            const x = self.lengthOf(scope, .cx, state) orelse 0;
+            const y = self.lengthOf(scope, .cy, state) orelse 0;
+            var rx, var ry = self.radii(scope, state);
+            if (e.tag == .circle) {
+                rx = self.lengthOf(scope, .r, state) orelse 0;
+                ry = rx;
+            }
+            if (!isSize(rx) or !isSize(ry)) return &.{};
+            return outline.ellipse(self.arena, x, y, rx, ry);
+        },
+        else => unreachable,
+    }
+}
+
+// One that is missing or negative follows the other.
+fn radii(self: *Builder, scope: *const Scope, state: *const State) [2]f64 {
+    var result: [2]?f64 = undefined;
+    for (&result, [_]Key{ .rx, .ry }) |*radius, key| {
+        radius.* = self.lengthOf(scope, key, state);
+        if (radius.*) |r| if (r < 0) {
+            radius.* = null;
+        };
+    }
+    return .{ result[0] orelse result[1] orelse 0, result[1] orelse result[0] orelse 0 };
+}
+
+/// All but the paint. Null if there is nothing to stroke.
+fn stroke(
+    self: *Builder,
+    scope: *const Scope,
+    state: *const State,
+    commands: []const raster.Command,
+) Error!?Tree.Stroke {
+    const style = &scope.style;
+    if (style.stroke == .none) return null;
+    const width = resolve(style.stroke_width, .@"stroke-width", state.view);
+    if (!isSize(width)) return null;
+    const radius = width / 2;
+    var result: Tree.Stroke = .{
+        .paint = undefined,
+        .opacity = style.stroke_opacity,
+        .radius = radius,
+        .cap = style.cap,
+        .join = style.join,
+        .miter_limit = style.miter_limit,
+    };
+    const written = style.dashes orelse return result;
+    var dashes: std.ArrayList(f64) = .empty;
+    var lengths: value.Lengths = .init(written.text);
+    var sum: f64 = 0;
+    while (lengths.next() catch null) |item| {
+        const length = resolve(
+            absolute(item, written.font_size),
+            .@"stroke-dasharray",
+            state.view,
+        ) / radius;
+        if (length < 0) return result;
+        sum += length;
+        try dashes.append(self.arena, length);
+    }
+    if (sum == 0 or !math.isFinite(sum)) return result;
+    result.dash_offset = resolve(style.dash_offset, .@"stroke-dashoffset", state.view) / radius;
+    if (scope.element.get(.pathLength)) |text| if (value.number(text)) |own| if (own >= 0) {
+        const actual = outline.length(commands) / radius;
+        if (own == 0) {
+            // Everything in the pattern gets infinitely long, so the first part covers the path.
+            result.dash_offset = 0;
+            for (dashes.items, 0..) |dash, i| if (dash > 0) {
+                if (i % 2 == 0) return result;
+                break;
+            };
+            dashes.clearRetainingCapacity();
+            try dashes.appendSlice(self.arena, &.{ 0, actual + 1 });
+        } else {
+            const scale = actual * radius / own;
+            for (dashes.items) |*dash| dash.* *= scale;
+            result.dash_offset *= scale;
+        }
+    };
+    result.dashes = dashes.items;
+    return result;
+}
+
+/// A path that takes paint, and where it is.
+const Mark = struct { path: *Tree.Path, transform: Transform };
+
+/// Null leaves the path without a fill or stroke.
+fn paint(
+    self: *Builder,
+    scope: *const Scope,
+    state: *const State,
+    mark: Mark,
+    use: path.Use,
+) Error!?Tree.Paint {
+    var source = scope;
+    var around = state;
+    var kind = use;
+    var context: ?*Context = null;
+    // Take the paint of an element around, which may take it from another.
+    const found = while (true) {
+        const own = if (kind == .fill) source.style.fill else source.style.stroke;
+        switch (own) {
+            .context_fill, .context_stroke => {
+                const next = around.context orelse return null;
+                // Boxes and units are those of the closest one.
+                if (context == null) context = next;
+                source = next.scope;
+                around = next.state;
+                kind = if (own == .context_fill) .fill else .stroke;
+            },
+            else => break own,
+        }
+    };
+    const server = switch (found) {
+        .none => return null,
+        .current => return .{ .color = source.style.color },
+        .color => |color| return .{ .color = color },
+        .context_fill, .context_stroke => unreachable,
+        .server => |server| server,
+    };
+    const fallback: ?Tree.Paint = if (server.fallback) |other| switch (other) {
+        .none => null,
+        .current => .{ .color = source.style.color },
+        .color => |color| .{ .color = color },
+    } else null;
+    const e = self.elements.ids.get(server.id) orelse return fallback;
+    switch (e.tag) {
+        .linearGradient, .radialGradient => {},
+        .pattern => {
+            self.unsupported.insert(.pattern);
+            return null;
+        },
+        else => return null,
+    }
+    const gradient = switch ((try self.gradientOf(e, around)).result) {
+        .none => return fallback,
+        .color => |color| return .{ .color = color },
+        .gradient => |gradient| gradient,
+    };
+    const result = try self.arena.create(Shader.Gradient);
+    result.* = gradient.shared;
+    if (context) |c| {
+        // Undo what lies between the context and the path.
+        const inverse = c.transform.invert() orelse return null;
+        const back = inverse.multiply(mark.transform).invert() orelse return null;
+        if (gradient.boxed) {
+            try c.late.append(self.scratch, .{
+                .gradient = result,
+                .transform = back,
+                .path = mark.path,
+                .use = use,
+            });
+        } else result.transform = back.multiply(result.transform);
+    } else if (gradient.boxed) {
+        // A line has no box to fill.
+        const box = if (mark.path.hull.hasArea()) outline.box(mark.path.commands, .tight) else null;
+        if (box == null or !box.?.hasArea()) return fallback;
+        result.transform = box.?.transform().multiply(result.transform);
+    }
+    return .{ .gradient = result };
+}
+
+/// Now that the element around is complete, its box is known.
+fn finish(self: *Builder, context: *Context, group: *Tree.Group) Error!void {
+    defer context.late.deinit(self.scratch);
+    if (context.late.items.len == 0) return;
+    const box = group.box();
+    for (context.late.items) |late| {
+        if (box != null and box.?.hasArea()) {
+            late.gradient.transform = late.transform
+                .multiply(box.?.transform()).multiply(late.gradient.transform);
+        } else if (late.use == .fill) {
+            late.path.fill = null;
+        } else late.path.stroke = null;
+    }
+}
+
+const Server = struct {
+    view: [2]f64,
+    result: union(enum) {
+        none,
+        color: value.Color,
+        gradient: struct {
+            shared: Shader.Gradient,
+            /// Whether its units are those of the box that it fills.
+            boxed: bool,
+        },
+    },
+};
+
+fn gradientOf(self: *Builder, e: *Element, state: *const State) Error!Server {
+    if (self.gradients.get(e)) |known|
+        if (mem.eql(f64, &known.view, &state.view)) return known;
+    const server: Server = .{ .view = state.view, .result = try self.readGradient(e, state) };
+    try self.gradients.put(self.scratch, e, server);
+    return server;
+}
+
+fn readGradient(
+    self: *Builder,
+    e: *Element,
+    state: *const State,
+) Error!@FieldType(Server, "result") {
+    var buffer: [64]*Element = undefined;
+    var chain = try self.templates(e, &buffer);
+    const source = for (chain) |link| {
+        if (link.tag != .linearGradient and link.tag != .radialGradient) return .none;
+        var it = link.first;
+        while (it) |child| : (it = child.next) if (child.tag == .stop) break;
+        if (it != null) break link;
+    } else return .none;
+    var stops = try self.readStops(source);
+    if (stops.len == 1) return .{ .color = colorOf(stops[0].color) };
+
+    // Another kind of element after that has nothing to pass on.
+    for (chain, 0..) |link, i| if (link.tag != .linearGradient and link.tag != .radialGradient) {
+        chain = chain[0..i];
+        break;
+    };
+    const boxed = !mem.eql(
+        u8,
+        attributeOf(chain, .gradientUnits, isUnits) orelse "",
+        "userSpaceOnUse",
+    );
+    var shared: Shader.Gradient = .{ .line = undefined, .stops = undefined };
+    if (attributeOf(chain, .spreadMethod, isSpread)) |text|
+        shared.spread = std.meta.stringToEnum(Shader.Gradient.Spread, text).?;
+    for (chain) |link| if (value.transform(link.get(.gradientTransform) orelse continue) != null) {
+        shared.transform = self.transformOf(try self.place(link), .gradientTransform, state);
+        break;
+    };
+    // Only a gradient of the same kind passes on its line.
+    var same: usize = 1;
+    while (same < chain.len and chain[same].tag == e.tag) same += 1;
+    const line: Line = .{
+        .builder = self,
+        .chain = chain[0..same],
+        .view = if (boxed) .{ 1, 1 } else state.view,
+        .boxed = boxed,
+    };
+    if (e.tag == .linearGradient) {
+        shared.line = .{ .linear = .{
+            .from = .{ try line.at(.x1, 0) orelse 0, try line.at(.y1, 0) orelse 0 },
+            .to = .{ try line.at(.x2, 100) orelse 0, try line.at(.y2, 0) orelse 0 },
+        } };
+    } else {
+        const r = (try line.at(.r, 50)).?;
+        // The last color fills the outside of a circle, and so all.
+        if (!isSize(r)) return .{ .color = colorOf(stops[stops.len - 1].color) };
+        const center: [2]f64 = .{ (try line.at(.cx, 50)).?, (try line.at(.cy, 50)).? };
+        shared.line = .{ .radial = .{
+            .from = .{
+                try line.at(.fx, null) orelse center[0],
+                try line.at(.fy, null) orelse center[1],
+            },
+            .from_radius = @max(0, (try line.at(.fr, 0)).?),
+            .to = center,
+            .to_radius = r,
+        } };
+    }
+    if ((try self.place(e)).style.linear_light) stops = try Shader.linearStops(self.arena, stops);
+    shared.stops = stops;
+    return .{ .gradient = .{ .shared = shared, .boxed = boxed } };
+}
+
+/// The attributes for the line of a gradient.
+const Line = struct {
+    builder: *Builder,
+    chain: []const *Element,
+    view: [2]f64,
+    boxed: bool,
+
+    /// The default is in percent.
+    fn at(line: Line, key: Key, default: ?f64) Error!?f64 {
+        for (line.chain) |link| {
+            const length = value.length(link.get(key) orelse continue) orelse continue;
+            const font_size = switch (length.unit) {
+                .em, .ex => (try line.builder.place(link)).style.font_size,
+                else => 0,
+            };
+            const own = absolute(length, font_size);
+            // Without a direction, as a box has one unit in each.
+            if (line.boxed and own.unit == .percent) return own.number / 100;
+            return resolve(own, key, line.view);
+        }
+        const percent = default orelse return null;
+        return resolve(.{ .number = percent, .unit = .percent }, key, line.view);
+    }
+};
+
+/// An element and those that it takes missing attributes from, in order.
+fn templates(self: *Builder, start: *Element, buffer: *[64]*Element) Error![]const *Element {
+    var chain: std.ArrayList(*Element) = .initBuffer(buffer);
+    var next: ?*Element = start;
+    while (next) |e| {
+        if (mem.findScalar(*Element, chain.items, e) != null) break;
+        chain.appendBounded(e) catch return error.LimitExceeded;
+        next = self.elements.ids.get(value.href(e.get(.href) orelse break) orelse break);
+    }
+    return chain.items;
+}
+
+fn attributeOf(
+    chain: []const *Element,
+    key: Key,
+    comptime isValid: fn ([]const u8) bool,
+) ?[]const u8 {
+    for (chain) |e| if (e.get(key)) |text| if (isValid(text)) return text;
+    return null;
+}
+
+fn isUnits(text: []const u8) bool {
+    return isOneOf(text, &.{ "userSpaceOnUse", "objectBoundingBox" });
+}
+
+fn isSpread(text: []const u8) bool {
+    return std.meta.stringToEnum(Shader.Gradient.Spread, text) != null;
+}
+
+/// At least one, with offsets that never go back.
+fn readStops(self: *Builder, e: *Element) Error![]const Shader.Gradient.Stop {
+    const around = try self.place(e);
+    var stops: std.ArrayList(Shader.Gradient.Stop) = .empty;
+    var it = e.first;
+    var previous: f64 = 0;
+    while (it) |child| : (it = child.next) {
+        if (child.tag != .stop) continue;
+        self.nodes += 1;
+        if (self.nodes > self.options.limits.nodes) return error.LimitExceeded;
+        const scope: Scope = .init(self, child, around);
+        if (value.length(child.get(.offset) orelse "")) |offset| switch (offset.unit) {
+            .none => previous = offset.number,
+            .percent => previous = offset.number / 100,
+            else => {},
+        };
+        const color: value.Color = switch (value.color(scope.get(.@"stop-color") orelse "") orelse
+            value.ColorValue{ .color = black }) {
+            .current => scope.style.color,
+            .color => |own| own,
+        };
+        const alpha = if (scope.get(.@"stop-opacity")) |text| opacity(text) else 1;
+        const last = if (stops.last()) |stop| stop.offset else 0;
+        const own: f32 = @floatCast(math.clamp(previous, 0, 1));
+        try stops.append(self.arena, .{
+            .offset = @max(own, last),
+            .color = .{ level(color.b), level(color.g), level(color.r), level(color.a) * alpha },
+        });
+    }
+    return stops.items;
+}
+
+fn level(channel: u8) f32 {
+    return @as(f32, @floatFromInt(channel)) / 255;
+}
+
+fn colorOf(color: Shader.Color) value.Color {
+    const levels: [4]u8 = @as(@Vector(4, u8), @intFromFloat(@round(color * @as(
+        Shader.Color,
+        @splat(255),
+    ))));
+    return .{ .b = levels[0], .g = levels[1], .r = levels[2], .a = levels[3] };
+}
+
+// Conditions and values.
+
+fn isShown(self: *const Builder, scope: *const Scope) bool {
+    if (mem.eql(u8, scope.get(.display) orelse "", "none")) return false;
+    if (scope.element.get(.transform)) |text|
+        if (value.transform(text)) |transform| if (!isRegular(transform)) return false;
+    return self.passes(scope.element);
+}
+
+fn passes(self: *const Builder, e: *const Element) bool {
+    if (e.has(.requiredExtensions)) return false;
+    if (e.get(.requiredFeatures)) |features| {
+        var it = mem.splitScalar(u8, features, ' ');
+        while (it.next()) |feature| {
+            const name = mem.cutPrefix(u8, feature, "http://www.w3.org/TR/SVG11/feature#") orelse
+                return false;
+            if (!isOneOf(name, &supported)) return false;
+        }
+    }
+    var languages = mem.splitScalar(u8, e.get(.systemLanguage) orelse return true, ',');
+    while (languages.next()) |item| {
+        const language = mem.trim(u8, item, " \t\r\n");
+        const prefix = language[0 .. mem.findScalar(u8, language, '-') orelse language.len];
+        if (isOneOf(language, self.options.languages) or isOneOf(prefix, self.options.languages))
+            return true;
+    }
+    return false;
+}
+
+/// The features of SVG 1.1 that resvg claims.
+const supported = [_][]const u8{
+    "SVGDOM-static",     "SVG-static",         "CoreAttribute",          "Structure",
+    "BasicStructure",    "Style",              "ConditionalProcessing",  "Image",
+    "GraphicsAttribute", "Shape",              "Text",                   "BasicText",
+    "PaintAttribute",    "Marker",             "BasicPaintAttribute",    "OpacityAttribute",
+    "Gradient",          "Pattern",            "BasicGraphicsAttribute", "Clip",
+    "BasicClip",         "Mask",               "Filter",                 "BasicFilter",
+    "XlinkAttribute",    "ContainerAttribute",
+};
+
+/// A transform attribute with its origin. One that flattens the plane counts as none.
+fn transformOf(self: *Builder, scope: *const Scope, key: Key, state: *const State) Transform {
+    const text = scope.element.get(key);
+    const is_root = scope.element == self.elements.root;
+    const own = value.transform(text orelse return .{}) orelse return .{};
+    if (!isRegular(own)) return .{};
+    var origin: value.Origin = .{ .x = .{ .number = 0 }, .y = .{ .number = 0 } };
+    if (is_root) for ([_]*value.Length{ &origin.x, &origin.y }) |length| {
+        length.* = .{ .number = 50, .unit = .percent };
+    };
+    if (scope.get(.@"transform-origin")) |written| origin = value.transformOrigin(written) orelse
+        origin;
+    const size = scope.style.font_size;
+    const x = resolve(absolute(origin.x, size), .width, state.view);
+    const y = resolve(absolute(origin.y, size), .height, state.view);
+    if (x == 0 and y == 0) return own;
+    return (Transform{ .e = x, .f = y }).multiply(own).multiply(.{ .e = -x, .f = -y });
+}
+
+fn isRegular(t: Transform) bool {
+    return t.isFinite() and math.hypot(t.a, t.b) > math.floatEps(f32) and
+        math.hypot(t.c, t.d) > math.floatEps(f32);
+}
+
+/// Null if it is missing or not a length.
+fn lengthOf(self: *const Builder, scope: *const Scope, key: Key, state: *const State) ?f64 {
+    _ = self;
+    const own = scope.style.length(scope.element.get(key) orelse return null) orelse return null;
+    return resolve(own, key, state.view);
+}
+
+/// In user units, or percent as before.
+fn absolute(length: value.Length, font_size: f64) value.Length {
+    const n = length.number;
+    return .{ .number = switch (length.unit) {
+        .percent => return length,
+        .none, .px => n,
+        .em => n * font_size,
+        .ex => n * font_size / 2,
+        .in => n * 96,
+        .cm => n * 96 / 2.54,
+        .mm => n * 96 / 25.4,
+        .pt => n * 96 / 72,
+        .pc => n * 16,
+    } };
+}
+
+fn resolve(length: value.Length, key: Key, view: [2]f64) f64 {
+    if (length.unit != .percent) return length.number;
+    const all = switch (key) {
+        .cx, .fx, .rx, .width, .x, .x1, .x2 => view[0],
+        .cy, .fy, .ry, .height, .y, .y1, .y2 => view[1],
+        else => math.hypot(view[0], view[1]) / math.sqrt2,
+    };
+    return length.number * all / 100;
+}
+
+fn fontSize(text: []const u8, around: f64) f64 {
+    if (value.length(text)) |length| {
+        const own = absolute(length, around);
+        return if (own.unit == .percent) own.number * around / 100 else own.number;
+    }
+    const Name = enum {
+        @"xx-small",
+        @"x-small",
+        small,
+        medium,
+        large,
+        @"x-large",
+        @"xx-large",
+        smaller,
+        larger,
+    };
+    // Relative to the font size around, as in resvg.
+    return around * switch (std.meta.stringToEnum(Name, text) orelse return around) {
+        .@"xx-small" => @as(f64, 1.0 / 1.728),
+        .@"x-small" => 1.0 / 1.44,
+        .small, .smaller => 1.0 / 1.2,
+        .medium => 1,
+        .large, .larger => 1.2,
+        .@"x-large" => 1.44,
+        .@"xx-large" => 1.728,
+    };
+}
+
+fn opacity(text: []const u8) f32 {
+    return @floatCast(value.opacity(text) orelse 1);
+}
+
+fn rule(text: []const u8) raster.Rule {
+    return if (mem.eql(u8, text, "evenodd")) .even_odd else .nonzero;
+}
+
+fn isSize(n: f64) bool {
+    return n > 0 and n <= math.floatMax(f32);
+}
+
+fn isOneOf(text: []const u8, options: []const []const u8) bool {
+    for (options) |option| if (mem.eql(u8, text, option)) return true;
+    return false;
+}

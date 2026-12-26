@@ -8,8 +8,8 @@ const testing = std.testing;
 
 const raster = @import("raster");
 
+const Tag = @import("icon_xml.zig").Tag;
 const Transform = @import("Transform.zig");
-const Tag = @import("xml.zig").Tag;
 
 const Gradient = @This();
 

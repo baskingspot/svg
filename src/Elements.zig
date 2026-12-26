@@ -1,0 +1,317 @@
+//! The XML tree of a document after the cascade. Each element keeps one value
+//! per property: an attribute, what a style sheet says instead, or what its
+//! style attribute does. Values stay text, and Builder.zig reads and inherits them,
+//! because an element that `<use>` repeats inherits something else each time.
+
+const std = @import("std");
+const mem = std.mem;
+const Allocator = mem.Allocator;
+
+const raster = @import("raster");
+
+const css = @import("css.zig");
+const Limits = @import("Document.zig").Limits;
+const xml = @import("xml.zig");
+
+const Elements = @This();
+
+root: *Element,
+/// Of elements with the same id, the first one counts.
+ids: std.StringHashMapUnmanaged(*Element),
+
+/// Elements that Builder.zig knows. The rest draw nothing, and neither does what is in them.
+pub const Tag = enum {
+    a,
+    circle,
+    clipPath,
+    defs,
+    ellipse,
+    foreignObject,
+    g,
+    image,
+    line,
+    linearGradient,
+    marker,
+    mask,
+    path,
+    pattern,
+    polygon,
+    polyline,
+    radialGradient,
+    rect,
+    stop,
+    style,
+    svg,
+    @"switch",
+    symbol,
+    text,
+    use,
+    filter,
+    unknown,
+};
+
+/// Attributes and properties that Builder.zig reads.
+pub const Key = enum {
+    // Only attributes.
+    clipPathUnits,
+    cx,
+    cy,
+    d,
+    fr,
+    fx,
+    fy,
+    gradientTransform,
+    gradientUnits,
+    height,
+    href,
+    offset,
+    pathLength,
+    points,
+    preserveAspectRatio,
+    r,
+    requiredExtensions,
+    requiredFeatures,
+    rx,
+    ry,
+    spreadMethod,
+    systemLanguage,
+    viewBox,
+    width,
+    x,
+    x1,
+    x2,
+    y,
+    y1,
+    y2,
+    // Only in style sheets and style attributes.
+    isolation,
+    @"mix-blend-mode",
+    // In both.
+    @"background-color",
+    @"clip-path",
+    @"clip-rule",
+    color,
+    @"color-interpolation",
+    display,
+    fill,
+    @"fill-opacity",
+    @"fill-rule",
+    filter,
+    @"font-size",
+    @"marker-end",
+    @"marker-mid",
+    @"marker-start",
+    mask,
+    opacity,
+    overflow,
+    @"paint-order",
+    @"shape-rendering",
+    @"stop-color",
+    @"stop-opacity",
+    stroke,
+    @"stroke-dasharray",
+    @"stroke-dashoffset",
+    @"stroke-linecap",
+    @"stroke-linejoin",
+    @"stroke-miterlimit",
+    @"stroke-opacity",
+    @"stroke-width",
+    transform,
+    @"transform-origin",
+    @"vector-effect",
+    visibility,
+
+    fn isAttribute(key: Key) bool {
+        return key != .isolation and key != .@"mix-blend-mode";
+    }
+
+    fn isProperty(key: Key) bool {
+        return @backingInt(key) >= @backingInt(Key.isolation);
+    }
+};
+
+pub const Property = struct { key: Key, important: bool = false, value: []const u8 };
+
+pub const Element = struct {
+    tag: Tag,
+    /// Without its prefix.
+    local: []const u8,
+    up: ?*Element,
+    first: ?*Element = null,
+    last: ?*Element = null,
+    next: ?*Element = null,
+    previous: ?*Element = null,
+    attributes: []const xml.Attribute,
+    properties: []const Property = &.{},
+    /// What Builder.zig made of path data or points, so that references share it.
+    commands: ?[]const raster.Command = null,
+
+    pub fn get(element: *const Element, key: Key) ?[]const u8 {
+        for (element.properties) |property| if (property.key == key) return property.value;
+        return null;
+    }
+
+    pub fn has(element: *const Element, key: Key) bool {
+        return element.get(key) != null;
+    }
+
+    // What css.matches asks.
+
+    pub fn name(element: *const Element) []const u8 {
+        return element.local;
+    }
+
+    pub fn attribute(element: *const Element, local: []const u8) ?[]const u8 {
+        for (element.attributes) |attr| if (mem.eql(u8, attr.name, local)) return attr.value;
+        return null;
+    }
+
+    pub fn parent(element: *const Element) ?*const Element {
+        return element.up;
+    }
+
+    pub fn previousSibling(element: *const Element) ?*const Element {
+        return element.previous;
+    }
+};
+
+/// Strings borrow the arena or the document.
+pub fn parse(arena: Allocator, bytes: []const u8, limits: Limits) !Elements {
+    var reader: xml.Reader = try .init(arena, bytes, .{
+        .max_attributes = limits.attributes,
+        .max_expansion = limits.entities,
+    });
+    var root: ?*Element = null;
+    var current: ?*Element = null;
+    var ids: std.StringHashMapUnmanaged(*Element) = .empty;
+    var rules: std.ArrayList(css.Rule) = .empty;
+    var sheet: std.ArrayList(u8) = .empty;
+    var count: usize = 0;
+    while (try reader.next()) |event| switch (event) {
+        .start => |start| {
+            count += 1;
+            if (count > limits.elements) return error.LimitExceeded;
+            const element = try arena.create(Element);
+            element.* = .{
+                .tag = tagOf(start),
+                .local = start.name,
+                .up = current,
+                .attributes = try arena.dupe(xml.Attribute, start.attributes),
+            };
+            if (current) |up| {
+                element.previous = up.last;
+                if (up.last) |last| last.next = element else up.first = element;
+                up.last = element;
+            } else root = element;
+            if (start.get("id")) |id| {
+                const entry = try ids.getOrPut(arena, id);
+                if (!entry.found_existing) entry.value_ptr.* = element;
+            }
+            current = element;
+        },
+        .end => {
+            const element = current.?;
+            if (element.tag == .style and sheet.items.len != 0) {
+                if (isSheet(element)) {
+                    const parsed: css.Sheet = try .parse(arena, try sheet.toOwnedSlice(arena));
+                    try rules.appendSlice(arena, parsed.rules);
+                }
+                sheet.clearRetainingCapacity();
+            }
+            current = element.up;
+        },
+        .text => |text| if (current) |element| {
+            if (element.tag == .style) try sheet.appendSlice(arena, text);
+        },
+    };
+    if (root == null or root.?.tag != .svg) return error.InvalidSvg;
+    mem.sort(css.Rule, rules.items, {}, css.Rule.lessThan);
+    var cascade: Cascade = .{ .arena = arena, .rules = rules.items, .work = limits.style };
+    var next = root;
+    while (next) |element| {
+        try cascade.apply(element);
+        next = element.first orelse after(element);
+    }
+    return .{ .root = root.?, .ids = ids };
+}
+
+// The next element in the document that is not inside this one.
+fn after(start: *Element) ?*Element {
+    var element = start;
+    while (element.next == null) element = element.up orelse return null;
+    return element.next;
+}
+
+fn tagOf(element: xml.Element) Tag {
+    return switch (element.namespace) {
+        .svg, .none => std.meta.stringToEnum(Tag, element.name) orelse .unknown,
+        else => .unknown,
+    };
+}
+
+fn isSheet(element: *const Element) bool {
+    const kind = element.attribute("type") orelse return true;
+    return kind.len == 0 or std.ascii.eqlIgnoreCase(kind, "text/css");
+}
+
+const Cascade = struct {
+    arena: Allocator,
+    rules: []const css.Rule,
+    work: u64,
+    properties: std.ArrayList(Property) = .empty,
+
+    fn apply(self: *Cascade, element: *Element) !void {
+        self.properties.clearRetainingCapacity();
+        var link: ?xml.Namespace = null;
+        for (element.attributes) |attr| {
+            if (attr.namespace == .other) continue;
+            const key = std.meta.stringToEnum(Key, attr.name) orelse continue;
+            if (!key.isAttribute()) continue;
+            if (key == .href) {
+                // The one without a prefix counts, in either order.
+                if (attr.namespace != .none and (attr.namespace != .xlink or link != null))
+                    continue;
+                if (link != null) for (self.properties.items) |*property| {
+                    if (property.key == .href) property.value = attr.value;
+                };
+                if (link != null) continue;
+                link = attr.namespace;
+            }
+            try self.properties.append(self.arena, .{ .key = key, .value = attr.value });
+        }
+        for (self.rules) |rule| {
+            if (!try css.matches(rule.selector, @as(*const Element, element), &self.work)) continue;
+            for (rule.declarations) |declaration| try self.declare(declaration);
+        }
+        if (element.attribute("style")) |style| {
+            var declarations: css.Declarations = .init(style);
+            while (declarations.next()) |declaration| try self.declare(declaration);
+        }
+        element.properties = try self.arena.dupe(Property, self.properties.items);
+    }
+
+    fn declare(self: *Cascade, declaration: css.Declaration) !void {
+        if (mem.eql(u8, declaration.name, "marker")) {
+            for ([_]Key{ .@"marker-start", .@"marker-mid", .@"marker-end" }) |key|
+                try self.set(key, declaration);
+            return;
+        }
+        // The text renderer needs the other parts of the font shorthand too.
+        const key = std.meta.stringToEnum(Key, declaration.name) orelse return;
+        if (key.isProperty()) try self.set(key, declaration);
+    }
+
+    // As in resvg, the first important value stays.
+    fn set(self: *Cascade, key: Key, declaration: css.Declaration) !void {
+        const value: Property = .{
+            .key = key,
+            .important = declaration.important,
+            .value = declaration.value,
+        };
+        for (self.properties.items) |*property| if (property.key == key) {
+            if (!property.important) property.* = value;
+            return;
+        };
+        try self.properties.append(self.arena, value);
+    }
+};

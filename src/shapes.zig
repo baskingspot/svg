@@ -7,11 +7,11 @@ const testing = std.testing;
 const raster = @import("raster");
 const Command = raster.Command;
 
+const Attribute = @import("icon_xml.zig").Attribute;
+const Tag = @import("icon_xml.zig").Tag;
 const Input = @import("Input.zig");
 const Use = @import("path.zig").Use;
 const Transform = @import("Transform.zig");
-const Attribute = @import("xml.zig").Attribute;
-const Tag = @import("xml.zig").Tag;
 
 const whitespace = " \t\r\n";
 

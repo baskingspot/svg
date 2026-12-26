@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const math = std.math;
+const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
 const raster = @import("raster");
@@ -26,15 +27,40 @@ pub fn emit(
     out: []raster.Command,
 ) ![]const raster.Command {
     if (data.len > bytes_max) return error.PathCapacity;
+    var commands: std.ArrayList(raster.Command) = .initBuffer(out);
+    append(full, &commands, data, transform, use) catch |err| switch (err) {
+        error.OutOfMemory => return error.PathCapacity,
+        else => |other| return other,
+    };
+    return commands.items;
+}
+
+/// Keeps a list from growing out of its buffer.
+const full: Allocator = .{ .ptr = undefined, .vtable = &.{
+    .alloc = Allocator.noAlloc,
+    .resize = Allocator.noResize,
+    .remap = Allocator.noRemap,
+    .free = Allocator.noFree,
+} };
+
+/// Add the contours of path data, up to the first mistake in it.
+pub fn append(
+    gpa: Allocator,
+    commands: *std.ArrayList(raster.Command),
+    data: []const u8,
+    transform: Transform,
+    use: Use,
+) !void {
     var path: Path = .{
+        .gpa = gpa,
         .transform = transform,
         .use = use,
-        .commands = .initBuffer(out),
+        .commands = commands,
     };
     var input: Input = .{ .rest = data };
     var repeat: u8 = 0;
     input.space();
-    if (input.rest.len != 0 and std.ascii.toUpper(input.rest[0]) != 'M') return out[0..0];
+    if (input.rest.len != 0 and std.ascii.toUpper(input.rest[0]) != 'M') return;
     while (input.rest.len != 0) {
         const first = input.rest[0];
         var command = repeat;
@@ -57,13 +83,13 @@ pub fn emit(
         input.space();
     }
     try path.end();
-    return path.commands.items;
 }
 
 const Path = struct {
     transform: Transform,
     use: Use,
-    commands: std.ArrayList(raster.Command),
+    gpa: Allocator,
+    commands: *std.ArrayList(raster.Command),
     current: Vec = zero,
     start: Vec = zero,
     open: bool = false,
@@ -82,18 +108,17 @@ const Path = struct {
     }
 
     fn close(path: *Path) !void {
-        if (path.open) path.commands.appendBounded(.close) catch return error.PathCapacity;
+        if (path.open) try path.commands.append(path.gpa, .close);
         path.open = false;
     }
 
     fn draw(path: *Path, command: raster.Command) !void {
         path.moved = false;
         if (!path.open) {
-            path.commands.appendBounded(.{ .move = try path.point(path.start) }) catch
-                return error.PathCapacity;
+            try path.commands.append(path.gpa, .{ .move = try path.point(path.start) });
             path.open = true;
         }
-        path.commands.appendBounded(command) catch return error.PathCapacity;
+        try path.commands.append(path.gpa, command);
     }
 
     fn segment(path: *Path, command: u8, in: *Input) !void {

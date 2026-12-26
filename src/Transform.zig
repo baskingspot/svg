@@ -48,14 +48,19 @@ pub fn parse(bytes: []const u8) !Transform {
 
 /// The child acts on the point first, then the parent.
 pub fn compose(parent: Transform, child: Transform) !Transform {
-    return checked(.{
+    return checked(parent.multiply(child));
+}
+
+/// The same without a check for overflow.
+pub fn multiply(parent: Transform, child: Transform) Transform {
+    return .{
         .a = parent.a * child.a + parent.c * child.b,
         .b = parent.b * child.a + parent.d * child.b,
         .c = parent.a * child.c + parent.c * child.d,
         .d = parent.b * child.c + parent.d * child.d,
         .e = parent.a * child.e + parent.c * child.f + parent.e,
         .f = parent.b * child.e + parent.d * child.f + parent.f,
-    });
+    };
 }
 
 pub fn apply(self: Transform, x: f64, y: f64) !raster.Point {
@@ -104,6 +109,15 @@ pub fn meet(box: [4]f64, width: usize, height: usize) !Transform {
         .e = (w - scale * box[2]) / 2 - scale * box[0],
         .f = (h - scale * box[3]) / 2 - scale * box[1],
     }) catch return error.InvalidViewBox;
+}
+
+pub fn isFinite(self: Transform) bool {
+    return if (self.checked()) |_| true else |_| false;
+}
+
+/// Whether it leaves the plane as large as it is and in place.
+pub fn isIdentity(self: Transform) bool {
+    return std.meta.eql(self, .{});
 }
 
 fn checked(self: Transform) !Transform {
