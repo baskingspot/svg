@@ -1,6 +1,7 @@
 //! Premultiplied BGRA8 pixels as numbers from 0 to 1.
 
-const Pixel = @import("../Layer.zig").Pixel;
+const Layer = @import("../Layer.zig");
+const Pixel = Layer.Pixel;
 
 /// Blue, green, red, alpha.
 pub const Color = @Vector(4, f32);
@@ -29,4 +30,13 @@ pub fn premultiply(color: Color) Color {
 pub fn unpremultiply(color: Color) Color {
     if (color[3] == 0) return zero;
     return .{ color[0] / color[3], color[1] / color[3], color[2] / color[3], color[3] };
+}
+
+pub fn testLayer(pixels: []Pixel, width: usize) Layer {
+    return .{ .pixels = pixels, .box = .{
+        .left = 0,
+        .top = 0,
+        .right = @intCast(width),
+        .bottom = @intCast(pixels.len / width),
+    } };
 }

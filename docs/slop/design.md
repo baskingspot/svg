@@ -243,3 +243,31 @@ entity that closes an element from outside it. Text is copied only when it holds
 an entity or a character to normalize, so an icon costs little. Entities nest
 ten deep and expand to 8 MiB, and matching selectors spends a budget that the
 caller sets, because small files can ask for endless work.
+
+## Filter effects
+
+[filter.zig](../../src/filter.zig) knows pixels, not elements, so the caller
+resolves names, units and defaults before it calls. It follows the Filter
+Effects standard, and resvg where the two differ or the standard leaves it open.
+Do not read or port filtra, resvg's library, whose license is not ours. Compare
+pictures instead.
+
+- Keep results as 8-bit pixels in the space they were made in, as resvg does.
+  Dark colors in linearRGB have few steps, so two correct renderers can differ
+  by 13 of 255 after the way back to sRGB. More bits would cost two to four times
+  the memory.
+- Blur with Deriche's recursive filter instead of the standard's three boxes,
+  which come out too narrow: 5.5 pixels where 6 are asked for. Its time does not
+  depend on the deviation, and the layer needs no margin. Add a trace to its
+  sums, since they otherwise fade into denormal numbers in an empty part of the
+  layer, which took 15 times as long.
+- Take the minimum or maximum over a window by van Herk's method, whose time
+  does not depend on the radius either. Leave the picture alone if one of the
+  radii is zero, as resvg does.
+- Draw the noise of SVG 1.1. The newer standard draws other random numbers when
+  a vector is longer than 1, but resvg does not.
+- Smooth the edge of a spot light's cone over one pixel, which matches resvg.
+- Repeat a tile at the size of its input's subregion even where the filter's
+  region cuts it, and leave the cut part empty.
+- Count memory and work before drawing, and skip effects whose result nothing
+  uses. A file can ask for any number of effects, octaves or kernel entries.
