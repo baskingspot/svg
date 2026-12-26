@@ -1,9 +1,113 @@
 # Design notes
 
-Moved from Framezero, whose apps draw desktop icons with this renderer. Strokes are
+Moved from Framezero, whose apps draw desktop icons with svg. Strokes are
 in the [raster notes](https://github.com/baskingspot/raster/blob/main/docs/slop/design.md).
 
 ## Scope
+
+Draw what resvg 0.51.0 draws, with the same choices where SVG leaves one open or
+a file gets it wrong. Its test suite gives each file an expected image, so
+[the score](../../bench/resvg/README.md)
+decides what is right. Where resvg's image is no goal,
+[a list](../../bench/resvg/excused.txt) says why.
+
+[`Document`](../../src/Document.zig) is the one interface for icons and for large
+files. A separate one for icons would have to repeat all of SVG or answer
+differently. `Document.unsupported` names what a file uses that we do not draw,
+so a caller can fall back to something else instead of showing half an icon.
+
+svg opens no files. The caller passes `Options.loader` for links that leave the
+document.
+
+`render`, `mask` and `Scratch` are the older icon renderer, which `Document`
+replaces. The sections from [The icon renderer](#the-icon-renderer) on are about it.
+
+## From a file to pixels
+
+Four steps each need only the result of the one before:
+
+1. [`Elements`](../../src/Elements.zig) reads the XML into a tree and applies the
+   cascade. Selectors match against this tree, because `+` and `:first-child`
+   also see elements that SVG does not know, and none that `<use>` repeats.
+   Values stay text, since the same element inherits different ones in
+   different places.
+2. [`Builder`](../../src/Builder.zig) walks the elements from the top down. It
+   inherits styles, follows references and resolves lengths. An element that
+   `<use>` repeats is read again with another parent, instead of copied.
+3. [`Tree`](../../src/Tree.zig) is what remains: groups and paths in user units,
+   with nothing left to look up. A symbol, a nested `<svg>` and a `<switch>` are
+   only groups there. The document keeps this tree alone and frees the rest.
+4. [`Renderer`](../../src/Renderer.zig) draws the tree to
+   [layers](../../src/Layer.zig) at any size. It does not change the tree, so
+   threads can draw the same document at once.
+
+We considered drawing while reading, as the icon renderer does. It needs no
+tree, but a box that depends on later children, such as that of a group with a
+clip path, means reading ahead, and drawing at a second size means reading
+everything again.
+
+A definition inherits from where it stands and not from what refers to it, so
+Builder goes down to it again from the closest ancestor that it knows. Gradients
+and clip paths in user units are kept for the next reference, as long as the
+viewport for percentages is the same. A gradient that fills the box of the
+element around a `<use>`, through `context-fill`, waits until all of that
+element is there.
+
+## Layers
+
+Every transform leads to the pixels of the canvas, whichever layer they are on.
+A layer is only a window on them. A group therefore looks the same on a layer of
+its own, and later features can draw any group into one with `Renderer.content`.
+
+A layer covers the pixels that its group can reach within the canvas and its
+clip path. Three kinds of group need none:
+
+- One that draws a single color or gradient, since nothing in it overlaps. Its
+  opacity and clip path apply to that.
+- One whose clip path is a rectangle along pixel edges, as most viewports are.
+  It only makes the area smaller.
+- One without opacity whose clip path covers no pixel in part.
+
+Otherwise two children that share a pixel at the edge of a clip path would each
+let some of the background through.
+
+Shapes in a clip path add up as if drawn over each other, and clip paths inside
+each other multiply, both as in resvg. The icon renderer took the smaller
+coverage, because icons that Cairo exported clip shapes to their own outline.
+Their edges are now a little lighter.
+
+Layers have 8 bits per channel and are premultiplied, as in resvg. Gradients
+keep floats until a pixel is drawn. Gradients in linearRGB get more stops until
+mixing between them in sRGB is within half a level, so drawing needs no powers.
+
+`render` draws to a layer of its own and converts that at the end. This costs a
+copy, but errors leave the caller's pixels alone, and there is one format to
+draw in.
+
+## Memory
+
+Everything uses the caller's allocator. `parse` allocates in arenas and `render`
+frees in the opposite order, so a fixed buffer works for both. To reuse memory
+from one icon to the next, a caller passes an arena and resets it. An interface
+of our own for that would do no more.
+
+## Limits
+
+A small file can ask for endless work, so all of it is counted. `Options.limits`
+bounds what `parse` does and `work_max` what `render` does. Beyond them they
+return `error.LimitExceeded` instead of a partial image. The defaults are far
+above any real file and end after seconds.
+
+References multiply everything, so `limits.nodes` counts each element as often as
+it is read. One with long text, a long path or many dashes counts as several.
+Selectors have a budget of their own, one unit per comparison and byte.
+
+`render` counts pixels, edges, and visits to nodes. Its default grows with the
+image, because so does the work of a normal file.
+
+A path that breaks into too many dashes draws nothing, as in resvg.
+
+## The icon renderer
 
 Keep [SVG](../../src/root.zig) independent of icon lookup. A bounded
 subset of fills, strokes and gradients shares `raster` with fonts and lets
@@ -38,7 +142,7 @@ of surfaces. Images in 3,227, nearly all Deepin's too, need a PNG decoder. Of
 the 30 that Breeze lacks, 19 have a filter, most of them a single blur, and 8
 have text.
 
-## References, gradients, groups and clips
+### References, gradients, groups and clips
 
 Follow `<use>` by reading the document again from the element it names, instead
 of building a tree. The first reference records where the elements with an id
