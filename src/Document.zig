@@ -573,5 +573,6 @@ test {
     _ = @import("outline.zig");
     _ = Picture;
     _ = @import("Shader.zig");
+    _ = @import("Track.zig");
     _ = @import("vertices.zig");
 }
