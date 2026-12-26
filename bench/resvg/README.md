@@ -53,3 +53,23 @@ wrong. Such files are excused.
 resvg's 0.51.0 binary passes for all files but the excused ones and
 `text/font/simple-case.svg`. A color that is off by 24 or less passes, as does a
 mistake in fewer pixels than the limits.
+
+## Speed and memory
+
+`speed.py` compares the CPU time and the memory of svg with those of resvg, for
+Adwaita icons at 20 pixels and for 14 large files from Wikimedia Commons, which it
+downloads, at a width of 1,000. It needs cargo:
+
+```sh
+nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc --command python3 bench/resvg/speed.py
+```
+
+Name the sets `icons`, `large` and `suite`, or files, to choose. `--files` prints
+each file.
+
+[`speed.zig`](speed.zig) and [its twin in Rust](speed/src/main.rs) do the same work:
+one thread, the C library's malloc, fonts read before, and code for any x86-64
+processor unless `--cpu` names one. Parsing and drawing take turns of 20 ms or more
+per file, and the table shows geometric means of our time over that of resvg, so
+less than 1 is faster. Memory is the most that a file has allocated at a time in
+either step, without the file, the fonts and the image.

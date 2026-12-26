@@ -9,12 +9,16 @@ const Document = @import("svg").Document;
 const FontDirectory = @import("FontDirectory.zig");
 
 /// The files that a document links to.
-const Neighbors = struct {
+pub const Neighbors = struct {
     io: Io,
     /// The document itself.
     path: []const u8,
 
-    fn load(context: ?*anyopaque, arena: Allocator, link: []const u8) Allocator.Error!?[]const u8 {
+    pub fn load(
+        context: ?*anyopaque,
+        arena: Allocator,
+        link: []const u8,
+    ) Allocator.Error!?[]const u8 {
         const self: *const Neighbors = @ptrCast(@alignCast(context));
         const dir = Io.Dir.path.dirname(self.path) orelse ".";
         const path = try Io.Dir.path.join(arena, &.{ dir, link });
