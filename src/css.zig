@@ -401,7 +401,8 @@ fn expectDeclarations(expected: []const u8, bytes: []const u8) !void {
     var out: std.Io.Writer = .fixed(&buffer);
     var it: Declarations = .init(bytes);
     while (it.next()) |found| {
-        try out.print("{s}={s}{s}|", .{ found.name, found.value, if (found.important) "!" else "" });
+        const mark = if (found.important) "!" else "";
+        try out.print("{s}={s}{s}|", .{ found.name, found.value, mark });
     }
     try testing.expectEqualStrings(expected, out.buffered());
 }
@@ -559,4 +560,29 @@ test "matching a deep tree takes little work and stops at its limit" {
         error.LimitExceeded,
         matches(sheet.rules[0].selector, deepest, &work),
     );
+}
+
+test "fuzz: any sheet parses, and matching stops" {
+    try testing.fuzz({}, struct {
+        fn run(_: void, smith: *testing.Smith) !void {
+            var buffer: [512]u8 = undefined;
+            const bytes = buffer[0..smith.slice(&buffer)];
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            const sheet: Sheet = try .parse(arena.allocator(), bytes);
+            for (sheet.rules) |rule| {
+                try testing.expect(rule.declarations.len != 0);
+                for (rule.declarations) |d| {
+                    try testing.expect(d.name.len != 0 and d.value.len != 0);
+                }
+                for (test_tree, 0..) |_, i| {
+                    var work: u64 = 100_000;
+                    const element: TestElement = .{ .all = &test_tree, .index = i };
+                    _ = try matches(rule.selector, element, &work);
+                }
+            }
+        }
+    }.run, .{ .corpus = &.{
+        "@a{b}/**/g#a > .y + *[class~='z']:first-child, rect{fill:url(\"#a\")!important;b:'\\''}",
+    } });
 }
