@@ -11,7 +11,10 @@ const lines = @import("lines.zig");
 const Bytes = lines.Bytes;
 const testLayer = @import("pixel.zig").testLayer;
 
-const Floats = @Vector(lines.lanes, f32);
+/// Colors that go through the sums together. With twice what a register holds,
+/// all sums stay in registers and none has to wait for the one before.
+const together = @min(lines.lanes, 2 * (std.simd.suggestVectorLength(f32) orelse 4));
+const Floats = @Vector(together, f32);
 const Complex = math.Complex(f64);
 
 /// Deviations are in pixels. One that isn't positive leaves its axis alone.
@@ -34,6 +37,8 @@ const Recursion = struct {
     terms: [2]Term,
     /// What comes from the start of the line up to each position.
     before: []Floats,
+    /// How far a color can show.
+    reach: usize,
 
     const Term = struct { factor: [2]f32, power: [2]f32 };
 
@@ -49,7 +54,13 @@ const Recursion = struct {
             power.* = .init(size * @cos(rate.im * scale), size * @sin(rate.im * scale));
             sum += 2 * factor.div(Complex.init(1, 0).sub(power.*)).re - factor.re;
         }
-        var self: Recursion = .{ .terms = undefined, .before = before };
+        // At 5 deviations less than a fifth of a level is left of a line full of light.
+        const reach = @min(@ceil(5 * deviation), @as(f32, @floatFromInt(before.len)));
+        var self: Recursion = .{
+            .terms = undefined,
+            .before = before,
+            .reach = @intFromFloat(reach),
+        };
         for (&self.terms, powers, factors) |*term, power, factor| term.* = .{
             .factor = .{ @floatCast(factor.re / sum), @floatCast(factor.im / sum) },
             .power = .{ @floatCast(power.re), @floatCast(power.im) },
@@ -57,18 +68,36 @@ const Recursion = struct {
         return self;
     }
 
-    pub fn run(self: *const Recursion, bytes: []Bytes) void {
+    pub fn run(self: *const Recursion, line: []Bytes) void {
+        // What is far from all colors stays transparent.
+        const none: Bytes = @splat(0);
+        const first = for (line, 0..) |in, i| {
+            if (@reduce(.Or, in != none)) break i;
+        } else return;
+        var last = line.len - 1;
+        while (@reduce(.And, line[last] == none)) last -= 1;
+        const bytes = line[first -| self.reach..@min(line.len, last + 1 + self.reach)];
+
+        var i: usize = 0;
+        while (i < lines.lanes) : (i += together) self.sweep(bytes, i);
+    }
+
+    /// Blur the colors from this one on in each item.
+    fn sweep(self: *const Recursion, bytes: []Bytes, from: usize) void {
+        const Some = @Vector(together, u8);
+        const before = self.before[0..bytes.len];
         const zero: Floats = @splat(0);
         // Keeps the sums from fading into denormal numbers, which are slow.
         const trace: Floats = @splat(1e-15);
         var sums: [2][2]Floats = @splat(@splat(zero));
-        for (self.before, bytes) |*out, in| {
-            const item = @as(Floats, @floatFromInt(in)) + trace;
+        for (before, bytes) |*out, *in| {
+            const own: Some = @as(*const [lines.lanes]u8, @ptrCast(in))[from..][0..together].*;
+            const item = @as(Floats, @floatFromInt(own)) + trace;
             var result = zero;
-            for (self.terms, &sums) |term, *sum| {
+            inline for (self.terms, &sums) |term, *sum| {
                 sum.* = times(sum.*, term.power);
                 sum[0] += item;
-                result += times(sum.*, term.factor)[0];
+                result += part(sum.*, term.factor);
             }
             out.* = result;
         }
@@ -77,18 +106,24 @@ const Recursion = struct {
         var i = bytes.len;
         while (i > 0) {
             i -= 1;
-            const item = @as(Floats, @floatFromInt(bytes[i])) + trace;
-            var result = self.before[i] + @as(Floats, @splat(0.5));
-            for (self.terms, &sums) |term, *sum| {
-                result += times(sum.*, term.factor)[0];
+            const own = @as(*[lines.lanes]u8, @ptrCast(&bytes[i]))[from..][0..together];
+            const item = @as(Floats, @floatFromInt(@as(Some, own.*))) + trace;
+            var result = before[i] + @as(Floats, @splat(0.5));
+            inline for (self.terms, &sums) |term, *sum| {
+                result += part(sum.*, term.factor);
                 sum[0] += item;
                 sum.* = times(sum.*, term.power);
             }
             const clamped = @min(@max(result, zero), @as(Floats, @splat(255)));
-            const rounded: Bytes = @trunc(clamped);
+            const rounded: Some = @trunc(clamped);
             // Rounding must not leave a color brighter than its alpha.
-            bytes[i] = @min(rounded, @shuffle(u8, rounded, undefined, alphas));
+            own.* = @min(rounded, @shuffle(u8, rounded, undefined, alphas));
         }
+    }
+
+    /// The real part of a product.
+    inline fn part(a: [2]Floats, b: [2]f32) Floats {
+        return a[0] * @as(Floats, @splat(b[0])) - a[1] * @as(Floats, @splat(b[1]));
     }
 
     inline fn times(a: [2]Floats, b: [2]f32) [2]Floats {
@@ -97,8 +132,8 @@ const Recursion = struct {
         return .{ a[0] * re - a[1] * im, a[0] * im + a[1] * re };
     }
 
-    const alphas: @Vector(lines.lanes, i32) = alphas: {
-        var result: [lines.lanes]i32 = undefined;
+    const alphas: [together]i32 = alphas: {
+        var result: [together]i32 = undefined;
         for (&result, 0..) |*out, i| out.* = i / 4 * 4 + 3;
         break :alphas result;
     };

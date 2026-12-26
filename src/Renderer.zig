@@ -32,7 +32,6 @@ far: Rect,
 scratch: raster.GrowingScratch,
 /// Of the path being drawn.
 commands: std.ArrayList(raster.Command) = .empty,
-levels: std.ArrayList(u8) = .empty,
 
 pub fn init(gpa: Allocator, work: u64, canvas: Rect) Renderer {
     // As far as resvg goes.
@@ -48,7 +47,6 @@ pub fn init(gpa: Allocator, work: u64, canvas: Rect) Renderer {
 }
 
 pub fn deinit(self: *Renderer) void {
-    self.levels.deinit(self.gpa);
     self.commands.deinit(self.gpa);
     self.scratch.deinit();
     self.* = undefined;
@@ -267,16 +265,17 @@ fn turned(
     };
     const path: Tree.Path = .{ .commands = &corners, .hull = sides };
     try self.spend(4 * @as(u64, seen.area()));
-    const levels = try self.cover(&path, turn, .{ .fill = .nonzero }, seen) orelse return null;
     const result: Layer = try .init(self.gpa, seen);
-    const width = seen.width();
-    for (result.pixels, levels, 0..) |*pixel, level, i| {
-        if (level == 0) continue;
-        const x = @as(f64, @floatFromInt(seen.left)) + @as(f64, @floatFromInt(i % width)) + 0.5;
-        const y = @as(f64, @floatFromInt(seen.top)) + @as(f64, @floatFromInt(i / width)) + 0.5;
-        const color = layer.at(back.a * x + back.c * y - 0.5, back.b * x + back.d * y - 0.5);
-        for (pixel, color) |*channel, own|
-            channel.* = @intCast((@as(u32, own) * level + 127) / 255);
+    errdefer self.gpa.free(result.pixels);
+    var shape = try self.cover(&path, turn, .{ .fill = .nonzero }, seen) orelse return result;
+    while (shape.next()) |row| {
+        const pixels = result.row(row.y, row.left, row.levels.len);
+        const y = @as(f64, @floatFromInt(row.y)) + 0.5;
+        for (pixels, row.levels, 0..) |*pixel, level, i| {
+            const x = @as(f64, @floatFromInt(row.left)) + @as(f64, @floatFromInt(i)) + 0.5;
+            const color = layer.at(back.a * x + back.c * y - 0.5, back.b * x + back.d * y - 0.5);
+            for (pixel, color) |*channel, own| channel.* = Layer.times(own, level);
+        }
     }
     return result;
 }
@@ -319,8 +318,7 @@ fn fill(
 ) Error!void {
     const how = path.fill orelse return;
     const box = target.box.meet(fillBox(path, transform) orelse return) orelse return;
-    const levels = try self.cover(path, transform, .{ .fill = how.rule }, box) orelse return;
-    try self.paint(how.paint, how.opacity, transform, .{ .box = box, .levels = levels }, target);
+    try self.paint(how.paint, how.opacity, path, .{ .fill = how.rule }, transform, box, target);
 }
 
 fn stroke(
@@ -332,36 +330,25 @@ fn stroke(
     const how = if (path.stroke) |*s| s else return;
     const all = Rect.around(path.ink().?.map(transform)) orelse return;
     const box = target.box.meet(all) orelse return;
-    const levels = try self.cover(path, transform, .{ .stroke = how }, box) orelse return;
-    try self.paint(how.paint, how.opacity, transform, .{ .box = box, .levels = levels }, target);
+    try self.paint(how.paint, how.opacity, path, .{ .stroke = how }, transform, box, target);
 }
 
 fn image(self: *Renderer, shown: *const Image, transform: Transform, target: Target) Error!void {
     const box = target.box.meet(fillBox(&shown.area, transform) orelse return) orelse return;
     const sampler = Image.Sampler.init(shown, transform) orelse return;
-    const part: Part = .{ .fill = .nonzero };
-    const levels = try self.cover(&shown.area, transform, part, box) orelse return;
-    const shape: Mask = .{ .box = box, .levels = levels };
+    var shape = try self.cover(&shown.area, transform, .{ .fill = .nonzero }, box) orelse return;
     try self.spend(box.area() * sampler.cost());
-    const width = box.width();
-    var y = box.top;
-    while (y < box.bottom) : (y += 1) {
-        const visible = shape.row(y, box.left, width);
-        if (target.mask) |mask| Layer.scale(visible, mask.row(y, box.left, width));
-        const pixels = target.layer.row(y, box.left, width);
+    while (shape.next()) |row| {
+        const pixels = row.place(target);
         var colors: [64]Layer.Pixel = undefined;
         var x: usize = 0;
-        while (x < width) {
-            const count = @min(colors.len, width - x);
+        while (x < pixels.len) {
+            const count = @min(colors.len, pixels.len - x);
             defer x += count;
-            if (std.mem.allEqual(u8, visible[x..][0..count], 0)) continue;
-            sampler.row(box.left + @as(i32, @intCast(x)), y, colors[0..count]);
-            Layer.composite(
-                pixels[x..][0..count],
-                colors[0..count],
-                visible[x..][0..count],
-                target.opacity,
-            );
+            const levels = row.levels[x..][0..count];
+            if (std.mem.allEqual(u8, levels, 0)) continue;
+            sampler.row(row.left + @as(i32, @intCast(x)), row.y, colors[0..count]);
+            Layer.composite(pixels[x..][0..count], colors[0..count], levels, target.opacity);
         }
     }
 }
@@ -371,13 +358,15 @@ fn fillBox(path: *const Tree.Path, transform: Transform) ?Rect {
     return if (path.hull.hasArea()) .around(path.hull.map(transform)) else null;
 }
 
-/// Show paint where the shape is.
+/// Show paint in a part of a path.
 fn paint(
     self: *Renderer,
     source: Tree.Paint,
     own_opacity: f32,
+    path: *const Tree.Path,
+    part: Part,
     transform: Transform,
-    shape: Mask,
+    box: Rect,
     target: Target,
 ) Error!void {
     const opacity = own_opacity * target.opacity;
@@ -385,45 +374,33 @@ fn paint(
         .color, .pattern => null,
         .gradient => |gradient| Shader.init(gradient, transform) orelse return,
     };
-    const box = shape.box;
+    // Drawing a tile rasterizes paths too, so do it before this one.
     var tile: ?Tile = null;
     defer if (tile) |*t| t.deinit(self.gpa);
     if (source == .pattern) {
-        // The levels of the shape are still needed.
-        const levels = self.levels;
-        self.levels = .empty;
-        defer {
-            self.levels.deinit(self.gpa);
-            self.levels = levels;
-        }
         tile = try self.drawTile(source.pattern, transform, box) orelse return;
         try self.spend(box.area() * tile.?.cost());
     }
-    const width = box.width();
+    var shape = try self.cover(path, transform, part, box) orelse return;
     try self.spend(box.area());
-    var y = box.top;
-    while (y < box.bottom) : (y += 1) {
-        const levels = shape.row(y, box.left, width);
-        if (target.mask) |mask| Layer.scale(levels, mask.row(y, box.left, width));
-        const pixels = target.layer.row(y, box.left, width);
-        if (source != .color) {
-            var colors: [64]Shader.Color = undefined;
-            var x: usize = 0;
-            while (x < width) {
-                const count = @min(colors.len, width - x);
-                defer x += count;
-                if (std.mem.allEqual(u8, levels[x..][0..count], 0)) continue;
-                const left = box.left + @as(i32, @intCast(x));
-                if (shader) |*s| s.row(left, y, colors[0..count]);
-                if (tile) |*t| t.row(left, y, colors[0..count]);
-                Layer.blendEach(
-                    pixels[x..][0..count],
-                    levels[x..][0..count],
-                    colors[0..count],
-                    opacity,
-                );
-            }
-        } else Layer.blend(pixels, levels, source.color, opacity);
+    while (shape.next()) |row| {
+        const pixels = row.place(target);
+        if (source == .color) {
+            Layer.blend(pixels, row.levels, source.color, opacity);
+            continue;
+        }
+        var colors: [64]Shader.Color = undefined;
+        var x: usize = 0;
+        while (x < pixels.len) {
+            const count = @min(colors.len, pixels.len - x);
+            defer x += count;
+            const levels = row.levels[x..][0..count];
+            if (std.mem.allEqual(u8, levels, 0)) continue;
+            const left = row.left + @as(i32, @intCast(x));
+            if (shader) |*s| s.row(left, row.y, colors[0..count]);
+            if (tile) |*t| t.row(left, row.y, colors[0..count]);
+            Layer.blendEach(pixels[x..][0..count], levels, colors[0..count], opacity);
+        }
     }
 }
 
@@ -505,8 +482,9 @@ fn unite(self: *Renderer, group: *const Tree.Group, transform: Transform, mask: 
                 const all = fillBox(path, transform) orelse continue;
                 const box = mask.box.meet(all) orelse continue;
                 const part: Part = .{ .fill = path.fill.?.rule };
-                const levels = try self.cover(path, transform, part, box) orelse continue;
-                mask.unite(&.{ .box = box, .levels = levels });
+                var shape = try self.cover(path, transform, part, box) orelse continue;
+                while (shape.next()) |row|
+                    Mask.uniteRow(mask.row(row.y, row.left, row.levels.len), row.levels);
             },
             .group => |*inner| {
                 const own = transform.multiply(inner.transform);
@@ -570,6 +548,40 @@ fn contains(group: *const Tree.Group, transform: Transform, box: Rect) bool {
 
 const Part = union(enum) { fill: raster.Rule, stroke: *const Tree.Stroke };
 
+/// How much of each pixel a path covers, one row at a time.
+const Coverage = struct {
+    rows: raster.Rows,
+    box: Rect,
+    smooth: bool,
+
+    const Row = struct {
+        left: i32,
+        y: i32,
+        /// Of the pixels from there. Nothing else in the row is covered.
+        levels: []u8,
+
+        /// The pixels of the target, after its mask took its part of the levels.
+        fn place(row: *const Row, target: Target) []Layer.Pixel {
+            const width = row.levels.len;
+            if (target.mask) |mask| Layer.scale(row.levels, mask.row(row.y, row.left, width));
+            return target.layer.row(row.y, row.left, width);
+        }
+    };
+
+    fn next(self: *Coverage) ?Row {
+        const row = self.rows.next() orelse return null;
+        // Without smoothing a pixel is part of the shape or not.
+        if (!self.smooth) for (row.levels) |*level| {
+            level.* = if (level.* >= 128) 255 else 0;
+        };
+        return .{
+            .left = self.box.left + @as(i32, @intCast(row.x)),
+            .y = self.box.top + @as(i32, @intCast(row.y)),
+            .levels = row.levels,
+        };
+    }
+};
+
 /// How much of each pixel in the box a path covers. Valid until the next call.
 /// Null for a path that cannot be drawn.
 fn cover(
@@ -578,7 +590,7 @@ fn cover(
     transform: Transform,
     part: Part,
     box: Rect,
-) Error!?[]u8 {
+) Error!?Coverage {
     // Numbers near zero are the most precise ones.
     var own = transform;
     own.e -= @floatFromInt(box.left);
@@ -592,18 +604,7 @@ fn cover(
     // Even the smallest path takes as long as some pixels.
     try self.spend(64 + box.area() + path.commands.len);
     try self.place(path.commands, own, part == .fill);
-    if (self.levels.capacity < box.area()) {
-        self.levels.clearRetainingCapacity();
-        try self.levels.ensureTotalCapacity(self.gpa, box.area());
-    }
-    self.levels.items.len = box.area();
-    const levels = self.levels.items;
-    const mask: raster.Mask = .{
-        .pixels = levels,
-        .width = box.width(),
-        .height = box.height(),
-        .stride = box.width(),
-    };
+    const area: raster.Box = .{ .width = box.width(), .height = box.height() };
     const is_dashed = part == .stroke and part.stroke.dashes.len != 0;
     const limits: raster.GrowingScratch.Limits = .{};
     self.scratch.limits.work = @min(
@@ -611,10 +612,10 @@ fn cover(
         self.work / edge,
     );
     const result = switch (part) {
-        .fill => |rule| raster.fill(&self.scratch, self.commands.items, rule, mask),
-        .stroke => |s| raster.stroke(&self.scratch, self.commands.items, s.pen(own), mask),
+        .fill => |rule| raster.fillRows(&self.scratch, self.commands.items, rule, area),
+        .stroke => |s| raster.strokeRows(&self.scratch, self.commands.items, s.pen(own), area),
     };
-    result catch |err| switch (err) {
+    const rows = result catch |err| switch (err) {
         error.InvalidPath => return null,
         error.OutOfMemory => |e| return e,
         // As in resvg, one that falls into too many dashes draws nothing.
@@ -626,11 +627,7 @@ fn cover(
         error.InvalidMask => return error.LimitExceeded,
     };
     try self.spend(edge * @as(u64, self.scratch.edge_count + self.scratch.travel));
-    // Without smoothing a pixel is part of the shape or not.
-    if (!path.smooth) for (levels) |*level| {
-        level.* = if (level.* >= 128) 255 else 0;
-    };
-    return levels;
+    return .{ .rows = rows, .box = box, .smooth = path.smooth };
 }
 
 /// Transform a path into self.commands.

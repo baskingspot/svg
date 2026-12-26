@@ -18,7 +18,6 @@ box: Rect,
 pixels: []Pixel,
 
 pub const Pixel = [4]u8;
-const Wide = @Vector(4, u32);
 
 /// Pixels of the canvas. Right and bottom are outside. Never empty.
 pub const Rect = struct {
@@ -153,11 +152,12 @@ pub const Mask = struct {
     pub fn unite(mask: *Mask, other: *const Mask) void {
         const width = other.box.width();
         var y = other.box.top;
-        while (y < other.box.bottom) : (y += 1) {
-            const from = other.row(y, other.box.left, width);
-            for (mask.row(y, other.box.left, width), from) |*a, b|
-                a.* = 255 - times(255 - a.*, 255 - b);
-        }
+        while (y < other.box.bottom) : (y += 1)
+            uniteRow(mask.row(y, other.box.left, width), other.row(y, other.box.left, width));
+    }
+
+    pub fn uniteRow(levels: []u8, others: []const u8) void {
+        for (levels, others) |*a, b| a.* = 255 - times(255 - a.*, 255 - b);
     }
 
     /// Whether every pixel shows or does not, with nothing between.
@@ -172,7 +172,21 @@ pub fn scale(levels: []u8, others: []const u8) void {
 }
 
 pub fn times(a: u8, b: u8) u8 {
-    return @intCast((@as(u32, a) * b + 127) / 255);
+    return @intCast(byByte(@as(u16, a) * b + 127));
+}
+
+/// Divide numbers below 65,535 by 255, rounded down, or a vector of them.
+inline fn byByte(n: anytype) @TypeOf(n) {
+    const T = @TypeOf(n);
+    const one: T = if (T == u16) 1 else @splat(1);
+    const eight: T = if (T == u16) 8 else @splat(8);
+    return (n + one + (n >> @intCast(eight))) >> @intCast(eight);
+}
+
+/// Only for numbers from zero. The rounding of the language calls a function on
+/// processors without an instruction for it.
+inline fn rounded(comptime T: type, x: anytype) T {
+    return @trunc(x + @as(@TypeOf(x), if (@TypeOf(x) == f32) 0.5 else @splat(0.5)));
 }
 
 /// Levels of sRGB in linear light, from 0 to 1.
@@ -192,18 +206,108 @@ pub fn brightness(pixel: Pixel, comptime kind: Tree.Mask.Kind) u8 {
         color[i] = linear[own] * color[3];
     };
     const weights: Shader.Color = .{ 0.0722, 0.7152, 0.2126, 0 };
-    return @intFromFloat(@min(255, @round(@reduce(.Add, color * weights))));
+    return rounded(u8, @min(255, @reduce(.Add, color * weights)));
+}
+
+/// How many pixels to blend at a time. What is left of a row goes one by one.
+const lanes = 8;
+
+/// Blends `n` pixels at a time, and rounds each channel once.
+fn Block(comptime n: usize) type {
+    return struct {
+        const Levels = @Vector(n, u8);
+        /// The channels of the pixels.
+        const Bytes = @Vector(4 * n, u8);
+        const Sums = @Vector(4 * n, u16);
+        const Floats = @Vector(4 * n, f32);
+
+        const pixel_of: [4 * n]i32 = indices(0);
+        const alpha_of: [4 * n]i32 = indices(3);
+
+        /// For each channel its pixel, or one channel of that.
+        fn indices(comptime channel: usize) [4 * n]i32 {
+            var result: [4 * n]i32 = undefined;
+            for (&result, 0..) |*out, i| out.* = if (channel == 0) i / 4 else i / 4 * 4 + channel;
+            return result;
+        }
+
+        inline fn spread(levels: Levels) Sums {
+            return @as(Bytes, @shuffle(u8, levels, undefined, pixel_of));
+        }
+
+        inline fn scaled(levels: Levels, opacity: f32) Levels {
+            if (opacity == 1) return levels;
+            const Each = @Vector(n, f32);
+            return rounded(Levels, @as(Each, @floatFromInt(levels)) * @as(Each, @splat(opacity)));
+        }
+
+        /// Put opaque colors over pixels as far as the levels say.
+        inline fn over(pixels: *[n]Pixel, colors: [n]Pixel, levels: Levels) void {
+            const part = spread(levels);
+            const above: Sums = @as(Bytes, @bitCast(colors));
+            const below: Sums = @as(Bytes, @bitCast(pixels.*));
+            const rest = @as(Sums, @splat(255)) - part;
+            const sum = above * part + below * rest + @as(Sums, @splat(127));
+            pixels.* = @bitCast(@as(Bytes, @intCast(byByte(sum))));
+        }
+
+        inline fn blend(pixels: *[n]Pixel, levels: Levels, color: Pixel, alpha: f32) void {
+            if (@reduce(.And, levels == @as(Levels, @splat(0)))) return;
+            // Most of a large shape.
+            if (alpha == 1 and @reduce(.And, levels == @as(Levels, @splat(255)))) {
+                pixels.* = @splat(color);
+            } else over(pixels, @splat(color), scaled(levels, alpha));
+        }
+
+        inline fn blendEach(
+            pixels: *[n]Pixel,
+            levels: [n]u8,
+            colors: *const [n]Shader.Color,
+            opacity: f32,
+        ) void {
+            var part: [n]u8 = undefined;
+            var own: [n]Pixel = undefined;
+            for (&part, &own, levels, colors) |*level, *bytes, shown, color| {
+                level.* = rounded(u8, @as(f32, @floatFromInt(shown)) * color[3] * opacity);
+                bytes.* = rounded(@Vector(4, u8), color * @as(Shader.Color, @splat(255)));
+                bytes[3] = 255;
+            }
+            over(pixels, own, part);
+        }
+
+        /// Put premultiplied colors over pixels.
+        inline fn cover(pixels: *[n]Pixel, others: [n]Pixel) void {
+            const above: Bytes = @bitCast(others);
+            const rest: Sums = ~@as(Bytes, @shuffle(u8, above, undefined, alpha_of));
+            const below: Sums = @as(Bytes, @bitCast(pixels.*));
+            const seen = byByte(below * rest + @as(Sums, @splat(127)));
+            pixels.* = @bitCast(above + @as(Bytes, @intCast(seen)));
+        }
+
+        /// The same as far as the levels say.
+        inline fn mix(pixels: *[n]Pixel, others: [n]Pixel, levels: Levels) void {
+            if (@reduce(.And, levels == @as(Levels, @splat(0)))) return;
+            const one = 255 * 255;
+            const above = @as(Sums, @as(Bytes, @bitCast(others))) * spread(levels);
+            const alphas = @shuffle(u16, above, undefined, alpha_of);
+            const rest = @as(Sums, @splat(one)) - alphas;
+            const below: Bytes = @bitCast(pixels.*);
+            // All of these are whole numbers that a float can hold.
+            const sum = @as(Floats, @floatFromInt(above)) * @as(Floats, @splat(255)) +
+                @as(Floats, @floatFromInt(below)) * @as(Floats, @floatFromInt(rest));
+            const unit: Floats = @splat(1.0 / @as(comptime_float, one));
+            pixels.* = @bitCast(rounded(Bytes, sum * unit));
+        }
+    };
 }
 
 /// Put a color over pixels where the mask shows it.
 pub fn blend(pixels: []Pixel, levels: []const u8, color: value.Color, opacity: f32) void {
-    const source: Wide = .{ color.b, color.g, color.r, 255 };
     const alpha = @as(f32, @floatFromInt(color.a)) * opacity / 255;
-    for (pixels, levels) |*pixel, level| {
-        if (level == 0) continue;
-        const a: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(level)) * alpha));
-        over(pixel, source, a);
-    }
+    const own: Pixel = .{ color.b, color.g, color.r, 255 };
+    var i: usize = 0;
+    inline for (.{ lanes, 1 }) |n| while (i + n <= pixels.len) : (i += n)
+        Block(n).blend(pixels[i..][0..n], levels[i..][0..n].*, own, alpha);
 }
 
 /// The same with a color for each pixel.
@@ -213,37 +317,26 @@ pub fn blendEach(
     colors: []const Shader.Color,
     opacity: f32,
 ) void {
-    for (pixels, levels, colors) |*pixel, level, color| {
-        if (level == 0) continue;
-        const a: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(level)) * color[3] * opacity));
-        var source: Wide = @intFromFloat(@round(color * @as(Shader.Color, @splat(255))));
-        source[3] = 255;
-        over(pixel, source, a);
-    }
-}
-
-inline fn over(pixel: *Pixel, source: Wide, a: u32) void {
-    const below: Wide = @as(@Vector(4, u8), pixel.*);
-    const sum = source * splat(a) + below * splat(255 - a) + splat(127);
-    pixel.* = @as(@Vector(4, u8), @intCast(sum / splat(255)));
+    var i: usize = 0;
+    inline for (.{ lanes, 1 }) |n| while (i + n <= pixels.len) : (i += n)
+        Block(n).blendEach(pixels[i..][0..n], levels[i..][0..n].*, colors[i..][0..n], opacity);
 }
 
 /// Put pixels of another layer over these where the mask shows them, or everywhere.
 pub fn composite(pixels: []Pixel, others: []const Pixel, levels: ?[]const u8, opacity: f32) void {
-    for (pixels, others, 0..) |*pixel, other, i| {
-        if (other[3] == 0) continue;
-        const level: f32 = if (levels) |l| @floatFromInt(l[i]) else 255;
-        const a: u32 = @intFromFloat(@round(level * opacity));
-        const source: Wide = @as(@Vector(4, u8), other);
-        const below: Wide = @as(@Vector(4, u8), pixel.*);
-        const one = 255 * 255;
-        const sum = source * splat(a * 255) + below * splat(one - source[3] * a) + splat(one / 2);
-        pixel.* = @as(@Vector(4, u8), @intCast(sum / splat(one)));
-    }
-}
-
-inline fn splat(n: u32) Wide {
-    return @splat(n);
+    const is_whole = levels == null and opacity == 1;
+    var i: usize = 0;
+    inline for (.{ lanes, 1 }) |n| while (i + n <= pixels.len) : (i += n) {
+        const block = Block(n);
+        const below = pixels[i..][0..n];
+        const above = others[i..][0..n].*;
+        if (is_whole) {
+            block.cover(below, above);
+            continue;
+        }
+        const shown: [n]u8 = if (levels) |l| l[i..][0..n].* else @splat(255);
+        block.mix(below, above, block.scaled(shown, opacity));
+    };
 }
 
 test "a group over a color rounds once and never above its alpha" {
@@ -256,6 +349,76 @@ test "a group over a color rounds once and never above its alpha" {
     pixels[1] = @splat(255);
     composite(pixels[1..2], others[1..2], &.{128}, 0.5);
     try testing.expectEqual([4]u8{ 191, 191, 255, 255 }, pixels[1]);
+}
+
+test "blending rounds each channel to the nearest level, however many pixels there are" {
+    var prng: std.Random.DefaultPrng = .init(1);
+    const random = prng.random();
+    for (0..3000) |i| {
+        // Around the number of pixels that blend at a time.
+        const count = 1 + i % 19;
+        const opacity: f32 = if (i % 3 == 0) 1 else random.float(f32);
+        var pixels: [19]Pixel = undefined;
+        var others: [19]Pixel = undefined;
+        var levels: [19]u8 = undefined;
+        var colors: [19]Shader.Color = undefined;
+        for (&pixels, &others, &levels, &colors) |*pixel, *other, *level, *color| {
+            inline for (.{ pixel, other }) |p| {
+                p[3] = random.int(u8);
+                for (p[0..3]) |*c| c.* = random.uintAtMost(u8, p[3]);
+            }
+            const extreme = random.uintLessThan(u8, 4);
+            level.* = if (extreme == 0) 0 else if (extreme == 1) 255 else random.int(u8);
+            color.* = .{ random.float(f32), random.float(f32), random.float(f32), 1 };
+        }
+        const flat: value.Color = .{ .r = 200, .g = 9, .b = 77, .a = if (i % 2 == 0) 255 else 80 };
+        const before = pixels;
+        blend(pixels[0..count], levels[0..count], flat, opacity);
+        for (before, pixels, levels, 0..) |old, new, level, at_x| {
+            const alpha = @as(f32, @floatFromInt(flat.a)) * opacity / 255;
+            const part = @round(@as(f32, @floatFromInt(level)) * alpha);
+            const own: Pixel = .{ flat.b, flat.g, flat.r, 255 };
+            try expectMix(if (at_x < count) part / 255 else 0, own, old, new);
+        }
+
+        pixels = before;
+        blendEach(pixels[0..count], levels[0..count], colors[0..count], opacity);
+        for (before, pixels, levels, colors, 0..) |old, new, level, color, at_x| {
+            const part = @round(@as(f32, @floatFromInt(level)) * opacity);
+            var own: Pixel = undefined;
+            for (&own, @as([4]f32, color)) |*c, k| c.* = @intFromFloat(@round(255 * k));
+            try expectMix(if (at_x < count) part / 255 else 0, own, old, new);
+        }
+
+        pixels = before;
+        composite(pixels[0..count], others[0..count], null, 1);
+        for (before, others, pixels, 0..) |old, other, new, at_x| for (old, other, new) |a, b, c| {
+            const rest = 1 - @as(f64, @floatFromInt(other[3])) / 255;
+            const expected = @as(f64, @floatFromInt(a)) * rest + @as(f64, @floatFromInt(b));
+            const wanted = if (at_x < count) expected else @as(f64, @floatFromInt(a));
+            try testing.expectApproxEqAbs(wanted, @as(f64, @floatFromInt(c)), 0.501);
+        };
+
+        pixels = before;
+        composite(pixels[0..count], others[0..count], levels[0..count], opacity);
+        for (before, others, pixels, levels, 0..) |old, other, new, level, at_x| {
+            var part = @round(@as(f32, @floatFromInt(level)) * opacity) / 255.0;
+            if (at_x >= count) part = 0;
+            const rest = 1 - @as(f64, part) * @as(f64, @floatFromInt(other[3])) / 255;
+            for (old, other, new) |a, b, c| {
+                const under = @as(f64, @floatFromInt(a)) * rest;
+                const wanted = under + @as(f64, @floatFromInt(b)) * part;
+                try testing.expectApproxEqAbs(wanted, @as(f64, @floatFromInt(c)), 0.501);
+            }
+        }
+    }
+}
+
+fn expectMix(part: f64, above: Pixel, below: Pixel, actual: Pixel) !void {
+    for (above, below, actual) |a, b, c| {
+        const mixed = @as(f64, @floatFromInt(a)) * part + @as(f64, @floatFromInt(b)) * (1 - part);
+        try testing.expectApproxEqAbs(mixed, @as(f64, @floatFromInt(c)), 0.501);
+    }
 }
 
 test "boxes round outwards, and those beyond all numbers stay finite" {
