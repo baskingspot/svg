@@ -13,11 +13,11 @@ painting/stroke/linear-gradient-on-text.svg resvg rounds edges to a quarter of a
 painting/stroke/pattern-on-text.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
 painting/stroke/radial-gradient-on-text.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
 structure/a/on-tspan.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
-structure/svg/negative-size.svg resvg 0.51.0 refuses this size, and its own tests skip the file.
+structure/svg/negative-size.svg InvalidSize: resvg 0.51.0 refuses this size, and its own tests skip the file.
 structure/svg/no-size.svg The image is 500 pixels wide, but resvg 0.51.0 draws 300, and its own tests skip the file.
-structure/svg/not-UTF-8-encoding.svg resvg 0.51.0 refuses the encoding, and its own tests skip the file.
+structure/svg/not-UTF-8-encoding.svg InvalidXml: resvg 0.51.0 refuses the encoding, and its own tests skip the file.
 structure/svg/preserveAspectRatio=none.svg resvg rounds edges to a quarter of a pixel here, and ours are exact.
-structure/svg/zero-size.svg resvg 0.51.0 refuses this size, and its own tests skip the file.
+structure/svg/zero-size.svg InvalidSize: resvg 0.51.0 refuses this size, and its own tests skip the file.
 text/color-font/compound-emojis-and-coordinates-list.svg A position in the middle of an emoji does nothing here, and resvg takes the flag apart.
 text/font-size/mixed-values.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
 text/font-size/named-value.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.

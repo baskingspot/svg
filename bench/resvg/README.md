@@ -8,13 +8,18 @@ directory:
 - `refused`: the renderer returned an error.
 - `wrong`: the renderer drew something else and did not say so.
 - `excused`: [`excused.txt`](excused.txt) says why resvg's image is no goal, and
-  ours differs or was refused.
+  ours looks like the one we keep in [`ours`](ours).
 - `crashed`: a panic, or more than 20 seconds. Each file runs in its own process.
 
 [`matched.txt`](matched.txt) lists the files that match. The command fails when
-one of them stops matching. It names new matches, and `just score --add` adds
-them to the list. It never removes any, so delete a line by hand to give a file
-up.
+one of them stops matching, or an excused one stops looking like our image. If an
+excuse starts with an error, as in `InvalidSize: `, there is no image, and the
+renderer must refuse the file with that error.
+
+The command names new matches, and `just score --add` adds them to the list. It
+also saves our image of an excused file that has none. It never removes or
+replaces anything. Delete a line by hand to give a file up, and an image to get a
+new one, and look at that before you commit it.
 
 `just score filters/feTile` runs the files whose path starts that way and prints
 the result of each, with the renderer's error or the number of pixels that differ.
@@ -43,7 +48,7 @@ wrong too.
 
 resvg counts a quarter of a pixel at a time along edges. On the straight stems of
 small letters that alone can be 32 of 255 off, and enough of them make a file
-wrong. Such files are excused, so look at them after a change to text.
+wrong. Such files are excused.
 
 resvg's 0.51.0 binary passes for all files but the excused ones and
 `text/font/simple-case.svg`. A color that is off by 24 or less passes, as does a

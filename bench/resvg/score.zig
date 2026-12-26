@@ -22,10 +22,22 @@ const seconds_max = 20;
 
 const matched_path = "matched.txt";
 const excused_path = "excused.txt";
+/// Our own images of the excused files.
+const ours_path = "ours";
 
 const Verdict = enum { matched, refused, wrong, excused, crashed };
 const Counts = std.EnumArray(Verdict, usize);
 const Result = struct { verdict: Verdict = .crashed, detail: []const u8 = "" };
+
+/// What a child process does with one file of the suite.
+const Task = enum {
+    /// Compare with resvg's image.
+    theirs,
+    /// Compare with our own image.
+    ours,
+    /// Do the same, but keep what we draw if there is no image yet.
+    keep,
+};
 
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
@@ -36,8 +48,9 @@ pub fn main(init: std.process.Init) !u8 {
     const out = &stdout.interface;
     defer out.flush() catch {};
     // One file per process, so a crash costs only that file.
-    if (args.len == 3 and mem.eql(u8, args[1], "--one")) {
-        const result = try compare(arena, io, args[2]);
+    if (args.len == 5 and mem.eql(u8, args[1], "--one")) {
+        const task = std.meta.stringToEnum(Task, args[2]) orelse return usage();
+        const result = try compare(arena, io, task, args[3], args[4]);
         try out.print("{t} {s}", .{ result.verdict, result.detail });
         return 0;
     }
@@ -61,6 +74,8 @@ pub fn main(init: std.process.Init) !u8 {
         .suite = suite,
         .exe = try std.process.executablePathAlloc(io, arena),
         .names = names,
+        .excuses = &excuses,
+        .add = add,
         .results = try arena.alloc(Result, names.len),
     };
     var group: Io.Group = .init;
@@ -68,11 +83,6 @@ pub fn main(init: std.process.Init) !u8 {
     try group.await(io);
     if (run.failure) |err| return err;
 
-    for (names, run.results) |name, *result| {
-        const reason = excuses.get(name) orelse continue;
-        if (result.verdict == .wrong or result.verdict == .refused)
-            result.* = .{ .verdict = .excused, .detail = reason };
-    }
     if (filter.len != 0) for (names, run.results) |name, result|
         try out.print("{t:<8} {s}  {s}\n", .{ result.verdict, name, result.detail });
     try table(out, names, run.results);
@@ -82,7 +92,8 @@ pub fn main(init: std.process.Init) !u8 {
     for (names, run.results) |name, result| {
         const is_listed = listed.contains(name);
         if (result.verdict == .matched and !is_listed) try new.append(arena, name);
-        if (result.verdict == .matched or !is_listed) continue;
+        if (result.verdict == .matched or result.verdict == .excused) continue;
+        if (!is_listed and !excuses.contains(name)) continue;
         if (lost == 0) try out.writeAll("\nNo longer match:\n");
         lost += 1;
         try out.print("  {s}  {t} {s}\n", .{ name, result.verdict, result.detail });
@@ -122,6 +133,9 @@ const Run = struct {
     suite: []const u8,
     exe: []const u8,
     names: []const []const u8,
+    excuses: *const List,
+    /// Keep our images of excused files that have none.
+    add: bool,
     results: []Result,
     next: std.atomic.Value(usize) = .init(0),
     failure: ?anyerror = null,
@@ -138,9 +152,10 @@ const Run = struct {
     }
 
     fn one(self: *Run, name: []const u8) !Result {
-        const path = try Io.Dir.path.join(self.arena, &.{ self.suite, name });
+        const reason = self.excuses.get(name);
+        const task: Task = if (reason == null) .theirs else if (self.add) .keep else .ours;
         const child = std.process.run(self.arena, self.io, .{
-            .argv = &.{ self.exe, "--one", path },
+            .argv = &.{ self.exe, "--one", @tagName(task), self.suite, name },
             .timeout = .{ .duration = .{ .raw = .fromSeconds(seconds_max), .clock = .awake } },
         }) catch |err| switch (err) {
             error.Timeout => return .{ .detail = "took too long" },
@@ -151,10 +166,19 @@ const Run = struct {
         };
         const verdict, const detail = mem.cutScalar(u8, child.stdout, ' ') orelse
             return error.InvalidOutput;
-        return .{
+        const result: Result = .{
             .verdict = std.meta.stringToEnum(Verdict, verdict) orelse return error.InvalidOutput,
             .detail = detail,
         };
+        const excuse = reason orelse return result;
+        const excused = switch (result.verdict) {
+            .matched => true,
+            // The reason names the error.
+            .refused => mem.startsWith(u8, excuse, detail) and
+                mem.startsWith(u8, excuse[detail.len..], ": "),
+            else => false,
+        };
+        return if (excused) .{ .verdict = .excused, .detail = excuse } else result;
     }
 };
 
@@ -214,15 +238,26 @@ fn row(out: *Io.Writer, name: []const u8, counts: *const Counts) !void {
     try out.writeAll("\n");
 }
 
-fn compare(arena: Allocator, io: Io, path: []const u8) !Result {
-    const png = try mem.concat(arena, u8, &.{ mem.cutSuffix(u8, path, "svg").?, "png" });
-    const theirs = try decode(arena, try Io.Dir.cwd().readFileAlloc(io, png, arena, .unlimited));
+fn compare(arena: Allocator, io: Io, task: Task, suite: []const u8, name: []const u8) !Result {
+    const path = try Io.Dir.path.join(arena, &.{ suite, name });
+    const stem = mem.cutSuffix(u8, name, ".svg").?;
+    const resvg = try read(arena, io, try arena.print("{s}/{s}.png", .{ suite, stem }));
     const ours: Picture = .{
-        .pixels = renderer.draw(arena, io, path, theirs.width, theirs.height) catch |err|
+        .pixels = renderer.draw(arena, io, path, resvg.width, resvg.height) catch |err|
             return .{ .verdict = .refused, .detail = @errorName(err) },
-        .width = theirs.width,
-        .height = theirs.height,
+        .width = resvg.width,
+        .height = resvg.height,
     };
+    const kept = try arena.print("{s}/{s}.png", .{ ours_path, stem });
+    const theirs = if (task == .theirs) resvg else read(arena, io, kept) catch |err| switch (err) {
+        error.FileNotFound => kept: {
+            if (task == .ours) return .{ .verdict = .wrong, .detail = "no image of ours" };
+            try write(arena, io, kept, &ours);
+            break :kept ours;
+        },
+        else => |other| return other,
+    };
+    if (theirs.width != ours.width or theirs.height != ours.height) return error.InvalidSize;
     var colors: usize = 0;
     var edges: usize = 0;
     for (0..ours.height) |y| for (0..ours.width) |x| {
@@ -269,8 +304,8 @@ const Picture = struct {
     }
 };
 
-fn decode(arena: Allocator, bytes: []const u8) !Picture {
-    var reader: Io.Reader = .fixed(bytes);
+fn read(arena: Allocator, io: Io, path: []const u8) !Picture {
+    var reader: Io.Reader = .fixed(try Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited));
     var decoder: image.png.Decoder = .init(&reader, .{});
     const config = try decoder.decodeConfig();
     const len = image.PixelBuffer.len(.bgra8_premul, config.width, config.height).?;
@@ -279,4 +314,20 @@ fn decode(arena: Allocator, bytes: []const u8) !Picture {
     const work = try arena.alloc(u8, config.work_len);
     _ = try decoder.decodeFrame(target, work) orelse return error.NoImage;
     return .{ .pixels = pixels, .width = config.width, .height = config.height };
+}
+
+fn write(arena: Allocator, io: Io, path: []const u8, picture: *const Picture) !void {
+    const width: u32 = @intCast(picture.width);
+    const height: u32 = @intCast(picture.height);
+    const pixels = try arena.dupe(u8, picture.pixels);
+    const work = try arena.alloc(u8, image.png.workLen(.{}, width, height).?);
+    var png: Io.Writer.Allocating = .init(arena);
+    try image.png.encode(
+        &png.writer,
+        try .init(pixels, .bgra8_premul, width, height),
+        .{},
+        work,
+    );
+    try Io.Dir.cwd().createDirPath(io, Io.Dir.path.dirname(path).?);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = png.written() });
 }

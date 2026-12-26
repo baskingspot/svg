@@ -9,7 +9,8 @@ Draw what resvg 0.51.0 draws, with the same choices where SVG leaves one open or
 a file gets it wrong. Its test suite gives each file an expected image, so
 [the score](../../bench/resvg/README.md)
 decides what is right. Where resvg's image is no goal,
-[a list](../../bench/resvg/excused.txt) says why.
+[a list](../../bench/resvg/excused.txt) says why, and the score compares with an
+image of ours instead, so that every file of the suite can show a regression.
 
 [`Document`](../../src/Document.zig) is the one interface for icons and for large
 files. A separate one for icons would have to repeat all of SVG or answer
