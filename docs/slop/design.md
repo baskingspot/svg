@@ -17,7 +17,7 @@ differently. `Document.unsupported` names what a file uses that we do not draw,
 so a caller can fall back to something else instead of showing half an icon.
 
 svg opens no files. The caller passes `Options.loader` for links that leave the
-document.
+document and `Options.fonts` for text.
 
 The score forgives small differences along edges. [`just campaign`](../../src/search_test.zig)
 does not. It makes files from geometry it already knows, paints that in floating
@@ -198,6 +198,52 @@ of our own for that would do no more. raster's `GrowingScratch` takes what each
 path needs and keeps it for the next one, so small icons stay cheap and images
 have no fixed limit.
 
+## Text
+
+`parse` lays text out and keeps only the outlines, as paths in the tree. So the
+document needs no font later, and clip paths, masks and all else treat text like
+shapes. The price is that text of a variable font has the optical size that the
+file names, not the one at which it is drawn, as in resvg.
+
+[`TextBuilder`](../../src/TextBuilder.zig) turns a text element into chunks, which
+start at an absolute position, and spans with one style.
+[`Paragraph`](../../src/Paragraph.zig) gives the glyphs of a chunk.
+[`Typefaces`](../../src/Typefaces.zig) keeps what the caller chose and the fonts
+it opened, one for each place on their axes. The packages font and text do the
+rest: shaping, outlines, and the order of letters from right to left.
+
+The caller chooses fonts, through [`Fonts`](../../src/Fonts.zig), since only it
+knows which there are. It gets the whole request, not a family at a time,
+because an exact weight in the second family can be better than none in the
+first, and that is a matter of taste. svg never guesses a font: without a face,
+text is left out, as it is in a browser without fonts.
+
+A chunk is shaped as a whole, once per font in it. A letter can change its form
+because of one in the next span, so shaping span by span would tear Arabic
+apart. Each span then takes the clusters that start in it. If a font lacks a
+character, the caller names another. One that has all of the chunk then draws all
+of it, as in resvg, so that words do not mix fonts more than they must. Else it
+fills the gaps.
+
+These choices are resvg's, even where a browser differs:
+
+- A gradient on a span fills the box of the whole text, which comes from the
+  heights of the fonts and not from the letters.
+- `lengthAdjust` stretches the gaps between letters once more, with the letters.
+- `dx`, `dy` and `rotate` skip characters that `display` hides, but `x` and `y`
+  count them.
+- Letters on a path are up to half a pixel off, because the search along a curve
+  ends there. An exact search makes 28 files of the suite differ, by as much as
+  one sees when the images flicker. The search itself is cheap either way.
+
+Two are not. resvg shapes all text in one direction in the script of its first
+letter, so Devanagari after a Latin word does not join. We divide it by script. A
+position in the middle of a letter and its marks does nothing, where resvg
+tears them apart.
+
+Vertical text sets `unsupported`, until the font package can shape it. So does a
+glyph with colors of its own.
+
 ## Limits
 
 A small file can ask for endless work, so all of it is counted. `Options.limits`
@@ -233,6 +279,11 @@ longer it takes: the cubic reads 16 pixels.
 
 A decoded image belongs to the document, so it counts here and not toward
 `memory_max`. Drawing it allocates only its mask.
+
+Text counts toward `limits.nodes` by what takes time or memory: characters, which
+need about 500 bytes each during layout, each time a font shapes them, opened
+fonts and the points of outlines. Outlines matter most, because one letter in the
+file repeats all points that it has in the font.
 
 A path that breaks into too many dashes draws nothing, as in resvg. resvg stops
 at a million of them. We stop after about as much work, which can be fewer

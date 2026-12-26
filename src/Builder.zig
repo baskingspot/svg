@@ -8,6 +8,7 @@ const math = std.math;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 
+const build_options = @import("options");
 const raster = @import("raster");
 
 const Cycles = @import("Cycles.zig");
@@ -17,14 +18,17 @@ const Element = Elements.Element;
 const Key = Elements.Key;
 const blend = @import("filter/blend.zig");
 const FilterBuilder = @import("FilterBuilder.zig");
+const FontStyle = @import("FontStyle.zig");
 const Image = @import("Image.zig");
 const outline = @import("outline.zig");
 const path = @import("path.zig");
 const Picture = @import("Picture.zig");
 const Shader = @import("Shader.zig");
+const TextBuilder = @import("TextBuilder.zig");
 const Transform = @import("Transform.zig");
 const Tree = @import("Tree.zig");
 const Box = Tree.Box;
+const Typefaces = @import("Typefaces.zig");
 const value = @import("value.zig");
 const vertices = @import("vertices.zig");
 
@@ -39,6 +43,7 @@ scratch: Allocator,
 elements: *const Elements,
 /// Its limits are what is left of them, apart from nodes and depth.
 options: *Document.Options,
+typefaces: *Typefaces,
 unsupported: Document.Features = .empty,
 /// Elements drawn, and what else takes as long.
 nodes: usize = 0,
@@ -126,6 +131,7 @@ const Style = struct {
     /// At the start, in the middle and at the end.
     markers: [3]?*Element = @splat(null),
     smoothing: Image.Smoothing = .cubic,
+    font: FontStyle = .{},
 
     fn init(self: *const Builder, element: *const Element, inherited: ?*const Style) Style {
         const initial: Style = .{
@@ -182,7 +188,15 @@ const Style = struct {
                 .@"marker-end" => style.markers[2] = self.linked(text),
                 .@"image-rendering" => style.smoothing = Image.Smoothing.parse(text) orelse
                     initial.smoothing,
-                else => {},
+                .kerning => style.font.kerning = if (style.length(text)) |own|
+                    own.number != 0
+                else
+                    true,
+                .@"letter-spacing" => style.font.letter_spacing = style.length(text) orelse
+                    initial.font.letter_spacing,
+                .@"word-spacing" => style.font.word_spacing = style.length(text) orelse
+                    initial.font.word_spacing,
+                else => |key| style.font.set(key, text),
             }
         }
         return style;
@@ -197,7 +211,7 @@ const joins: std.StaticStringMap(raster.Join) = .initComptime(.{
     .{ "bevel", .bevel }, .{ "miter-clip", .miter_clip }, .{ "round", .round },
 });
 
-const black: value.Color = .{ .r = 0, .g = 0, .b = 0 };
+pub const black: value.Color = .{ .r = 0, .g = 0, .b = 0 };
 
 /// What the content of an element depends on besides its style.
 pub const State = struct {
@@ -349,8 +363,7 @@ pub fn add(
     switch (e.tag) {
         .use => return self.useElement(&scope, state, parent),
         .svg => return self.svgElement(&scope, state, parent),
-        // These go into a group like the shapes below once we can draw them.
-        .text => return self.unsupported.insert(.text),
+        .text => if (!build_options.text) return self.unsupported.insert(.text),
         .foreignObject => return self.unsupported.insert(.foreign_object),
         else => {},
     }
@@ -358,6 +371,7 @@ pub fn add(
     switch (e.tag) {
         .a, .g => try self.children(&scope, state, &frame),
         .image => try self.image(&scope, state, &frame),
+        .text => if (build_options.text) try TextBuilder.add(self, &scope, state, &frame),
         .@"switch" => {
             var it = e.first;
             while (it) |child| : (it = child.next) {
@@ -393,7 +407,7 @@ fn open(self: *Builder, scope: *const Scope, state: *const State, parent: *const
     return within(parent, transform);
 }
 
-fn within(parent: *const Frame, transform: Transform) Frame {
+pub fn within(parent: *const Frame, transform: Transform) Frame {
     return .{
         .group = .{ .transform = transform },
         .transform = parent.transform.multiply(transform),
@@ -665,7 +679,7 @@ fn svgElement(self: *Builder, scope: *const Scope, state: *const State, parent: 
 }
 
 // Close a group that no element stands for.
-fn wrap(self: *Builder, frame: *Frame, parent: *Frame) Error!void {
+pub fn wrap(self: *Builder, frame: *Frame, parent: *Frame) Error!void {
     if (frame.group.first == null) return;
     frame.group.close();
     const node = try self.arena.create(Tree.Node);
@@ -785,14 +799,30 @@ fn shape(self: *Builder, scope: *const Scope, state: *const State, frame: *Frame
         (if (style.stroke_first) &filled else &stroked).* = &other.content.path;
     }
     if (marked and style.markers_after == 2) try self.markers(scope, state, p, frame);
-    const fill_mark: Mark = .{ .path = filled, .transform = frame.transform };
-    if (try self.paint(scope, state, fill_mark, .fill)) |found| filled.fill = .{
+    try self.dress(
+        scope,
+        state,
+        .{ .path = filled, .transform = frame.transform },
+        .{ .path = stroked, .transform = frame.transform },
+    );
+}
+
+/// Give a path the fill of an element, and the same or another one its stroke.
+pub fn dress(
+    self: *Builder,
+    scope: *const Scope,
+    state: *const State,
+    fill_mark: Mark,
+    stroke_mark: Mark,
+) Error!void {
+    const style = &scope.style;
+    if (try self.paint(scope, state, fill_mark, .fill)) |found| fill_mark.path.fill = .{
         .paint = found,
         .opacity = style.fill_opacity,
         .rule = style.fill_rule,
     };
-    if (try self.stroke(scope, state, commands)) |pen| {
-        const stroke_mark: Mark = .{ .path = stroked, .transform = frame.transform };
+    const stroked = stroke_mark.path;
+    if (try self.stroke(scope, state, stroked.commands)) |pen| {
         stroked.stroke = if (try self.paint(scope, state, stroke_mark, .stroke)) |found| blk: {
             var result = pen;
             result.paint = found;
@@ -928,7 +958,7 @@ pub fn pathNode(self: *Builder, commands: []const raster.Command, hull: Box) Err
     return node;
 }
 
-fn outlineOf(
+pub fn outlineOf(
     self: *Builder,
     scope: *const Scope,
     state: *const State,
@@ -1057,7 +1087,18 @@ fn stroke(
 }
 
 /// A path that takes paint, and where it is.
-const Mark = struct { path: *Tree.Path, transform: Transform };
+pub const Mark = struct {
+    path: *Tree.Path,
+    transform: Transform,
+    /// Instead of the path's own box, that of the text it is a part of.
+    box: ?Box = null,
+
+    // A line has no box to fill.
+    fn area(mark: Mark) ?Box {
+        const box = mark.box orelse return areaOf(mark.path);
+        return if (box.hasArea()) box else null;
+    }
+};
 
 /// Null leaves the path without a fill or stroke.
 fn paint(
@@ -1139,7 +1180,7 @@ fn paint(
         if (boxed and known == null) known = areaOf(around_path);
         c.box = known;
     }
-    const box = if (boxed) known orelse areaOf(mark.path) else null;
+    const box = if (boxed) known orelse mark.area() else null;
     if (!boxed or box != null) {
         const ready = try self.painted(own, box, transform);
         return ready;
@@ -1147,7 +1188,6 @@ fn paint(
     return if (own.result == .pattern and !own.result.pattern.boxed) null else fallback;
 }
 
-// A line has no box to fill.
 fn areaOf(p: *const Tree.Path) ?Box {
     if (!p.hull.hasArea()) return null;
     const box = outline.box(p.commands, .tight) orelse return null;
@@ -1500,7 +1540,7 @@ fn colorOf(color: Shader.Color) value.Color {
 
 // Conditions and values.
 
-fn isShown(self: *const Builder, scope: *const Scope) bool {
+pub fn isShown(self: *const Builder, scope: *const Scope) bool {
     if (mem.eql(u8, scope.get(.display) orelse "", "none")) return false;
     if (scope.element.get(.transform)) |text|
         if (value.transform(text)) |transform| if (!isRegular(transform)) return false;
@@ -1539,7 +1579,7 @@ const supported = [_][]const u8{
 };
 
 /// A transform attribute with its origin. One that flattens the plane counts as none.
-fn transformOf(self: *Builder, scope: *const Scope, key: Key, state: *const State) Transform {
+pub fn transformOf(self: *Builder, scope: *const Scope, key: Key, state: *const State) Transform {
     const text = scope.element.get(key);
     const is_root = scope.element == self.elements.root;
     const own = value.transform(text orelse return .{}) orelse return .{};
@@ -1588,8 +1628,8 @@ pub fn absolute(length: value.Length, font_size: f64) value.Length {
 pub fn resolve(length: value.Length, key: Key, view: [2]f64) f64 {
     if (length.unit != .percent) return length.number;
     const all = switch (key) {
-        .cx, .fx, .markerWidth, .refX, .rx, .width, .x, .x1, .x2 => view[0],
-        .cy, .fy, .markerHeight, .refY, .ry, .height, .y, .y1, .y2 => view[1],
+        .cx, .dx, .fx, .markerWidth, .refX, .rx, .width, .x, .x1, .x2 => view[0],
+        .cy, .dy, .fy, .markerHeight, .refY, .ry, .height, .y, .y1, .y2 => view[1],
         else => math.hypot(view[0], view[1]) / math.sqrt2,
     };
     return length.number * all / 100;
@@ -1631,7 +1671,7 @@ fn rule(text: []const u8) raster.Rule {
     return if (mem.eql(u8, text, "evenodd")) .even_odd else .nonzero;
 }
 
-fn isSize(n: f64) bool {
+pub fn isSize(n: f64) bool {
     return n > 0 and n <= math.floatMax(f32);
 }
 

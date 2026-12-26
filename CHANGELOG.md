@@ -14,6 +14,7 @@ All notable changes to svg are recorded here. The format follows
 - `Document` draws markers and patterns, also through `context-fill` and `context-stroke`, so `marker` and `pattern` are gone from `Document.Feature`.
 - `Document` draws `<image>` with SVG files, and with PNG, JPEG, GIF and WebP files if you build with `.image = true`. `Options.loader` gets the files that a document links to.
 - `Document.parse` reads gzip-compressed files (`.svgz`) if you build with `.gzip = true`. Without it, they fail with `error.UnsupportedGzip`.
+- `Document` draws text, also along paths, if you build with `.text = true` and pass `Options.fonts`, which chooses a font for each request. Vertical text and color glyphs still set `Document.unsupported`.
 - `Limits.pixels` and `Limits.unpacked` bound what images and compressed files expand to.
 
 ### Removed

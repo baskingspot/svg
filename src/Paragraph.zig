@@ -1,0 +1,326 @@
+//! Turns text into glyphs, as one paragraph that may change fonts. It finds the
+//! visual order and shapes with a face, or with others where that one lacks a
+//! character. Where the glyphs go is up to TextBuilder.zig.
+
+const std = @import("std");
+const mem = std.mem;
+
+const font = @import("font");
+const bidi = @import("text").bidi;
+
+const Builder = @import("Builder.zig");
+const Error = Builder.Error;
+const Fonts = @import("Fonts.zig");
+const Typefaces = @import("Typefaces.zig");
+const Typeface = Typefaces.Typeface;
+
+const Paragraph = @This();
+
+builder: *Builder,
+bytes: []const u8,
+scalars: []const u21,
+/// Where each character starts, and the end.
+offsets: []const u32,
+/// Where each character is from left to right.
+ranks: []const u32,
+/// In one script and direction each.
+runs: []const Run,
+glyphs: std.ArrayList(Glyph) = .empty,
+known: std.ArrayList(struct { font: Font, clusters: []const Cluster }) = .empty,
+
+const Run = struct {
+    first: u32,
+    end: u32,
+    /// Where the text in this direction starts. Letters in it join across scripts.
+    context: [2]u32,
+    is_rtl: bool,
+    script: font.Shaper.Script,
+    complex: bool,
+};
+
+/// What text is shaped with.
+pub const Font = struct {
+    typeface: *Typeface,
+    small_caps: bool,
+    kerning: bool,
+    /// For other faces.
+    request: *const Fonts.Request,
+    axes: []const Typefaces.Axis,
+
+    fn eql(a: Font, b: Font) bool {
+        return a.typeface == b.typeface and a.small_caps == b.small_caps and
+            a.kerning == b.kerning and a.request == b.request;
+    }
+};
+
+/// In units of the font, from where the glyph's cluster starts, with y up.
+pub const Glyph = struct { id: u16, x: f64, y: f64 };
+
+/// Glyphs that stand for some characters together.
+pub const Cluster = struct {
+    first: u32,
+    end: u32,
+    typeface: *Typeface,
+    /// Into Paragraph.glyphs.
+    glyphs: [2]u32,
+    /// Of its widest glyph and of all, in units of the font.
+    width: f64,
+    advance: f64,
+    state: enum {
+        found,
+        /// The font has no glyph for some character.
+        missing,
+        /// The font package cannot shape it with this font.
+        refused,
+    } = .found,
+};
+
+/// The characters must be valid UTF-8, and at least one.
+pub fn init(builder: *Builder, bytes: []const u8, scalars: []const u21) Error!Paragraph {
+    const scratch = builder.scratch;
+    const len = scalars.len;
+    const offsets = try scratch.alloc(u32, len + 1);
+    var offset: u32 = 0;
+    for (scalars, offsets[0..len]) |scalar, *own| {
+        own.* = offset;
+        offset += std.unicode.utf8CodepointSequenceLength(scalar) catch unreachable;
+    }
+    offsets[len] = offset;
+
+    const levels = try scratch.alloc(u8, len);
+    const room = try scratch.alloc(bidi.Scratch, len);
+    const order = try scratch.alloc(usize, len);
+    const level = bidi.resolve(scalars, .ltr, room, levels);
+    bidi.reorder(scalars, level, levels, order);
+    const ranks = try scratch.alloc(u32, len);
+    for (order, 0..) |at, rank| ranks[at] = @intCast(rank);
+
+    var runs: std.ArrayList(Run) = .empty;
+    var first: u32 = 0;
+    while (first < len) {
+        var end = first + 1;
+        while (end < len and levels[end] == levels[first]) end += 1;
+        const text = bytes[offsets[first]..offsets[end]];
+        var scripts = font.script.Iterator.init(text) catch unreachable;
+        var at = first;
+        while (scripts.next()) |found| {
+            const start = at;
+            while (offsets[at] - offsets[first] < found.end) at += 1;
+            try runs.append(scratch, .{
+                .first = start,
+                .end = at,
+                .context = .{ first, end },
+                .is_rtl = levels[first] % 2 == 1,
+                .script = found.script,
+                .complex = found.complex,
+            });
+        }
+        first = end;
+    }
+    return .{
+        .builder = builder,
+        .bytes = bytes,
+        .scalars = scalars,
+        .offsets = offsets,
+        .ranks = ranks,
+        .runs = runs.items,
+    };
+}
+
+/// All of the text in one font, and in others where it lacks a character. The
+/// clusters are in the order of the characters.
+pub fn shape(self: *Paragraph, own: Font) Error![]const Cluster {
+    for (self.known.items) |known| if (known.font.eql(own)) return known.clusters;
+    const scratch = self.builder.scratch;
+    var clusters = try self.shapeWith(own, own.typeface);
+    var tried: std.ArrayList(Fonts.Face) = .empty;
+    try tried.append(scratch, own.typeface.face);
+    const fonts = self.builder.options.fonts.?;
+    if (fonts.fallback) |fallback| while (firstMissing(clusters)) |lost| {
+        // The caller may look into many fonts.
+        try self.builder.count(16);
+        const face = try fallback(
+            fonts.context,
+            scratch,
+            own.request,
+            self.scalars[lost.first],
+            tried.items,
+        ) orelse break;
+        for (tried.items) |other| {
+            if (other.eql(face)) break;
+        } else {
+            try tried.append(scratch, face);
+            const typeface = try self.builder.typefaces.open(self.builder, face, own.axes) orelse
+                continue;
+            const others = try self.shapeWith(own, typeface);
+            // As in resvg, a font that has it all draws it all.
+            clusters = if (firstMissing(others) == null)
+                others
+            else
+                try self.fill(clusters, others);
+            continue;
+        }
+        break;
+    };
+    try self.known.append(scratch, .{ .font = own, .clusters = clusters });
+    return clusters;
+}
+
+fn firstMissing(clusters: []const Cluster) ?*const Cluster {
+    for (clusters) |*cluster| if (cluster.state != .found) return cluster;
+    return null;
+}
+
+/// Replace what is missing by what another font has for the same characters.
+fn fill(self: *Paragraph, clusters: []const Cluster, others: []const Cluster) Error![]Cluster {
+    var result: std.ArrayList(Cluster) = .empty;
+    var other: usize = 0;
+    var i: usize = 0;
+    while (i < clusters.len) {
+        if (clusters[i].state == .found) {
+            try result.append(self.builder.scratch, clusters[i]);
+            i += 1;
+            continue;
+        }
+        var stop = i + 1;
+        while (stop < clusters.len and clusters[stop].state != .found) stop += 1;
+        const end = clusters[stop - 1].end;
+        var at = clusters[i].first;
+        while (at < end) {
+            while (other < others.len and others[other].first < at) other += 1;
+            while (i < stop and clusters[i].first < at) i += 1;
+            const new: ?*const Cluster = if (other < others.len) &others[other] else null;
+            if (new != null and new.?.first == at and new.?.end <= end and new.?.state == .found) {
+                try result.append(self.builder.scratch, new.?.*);
+                at = new.?.end;
+            } else if (i < stop and clusters[i].first == at) {
+                // Take a part of what the first font left out as a whole.
+                var part = clusters[i];
+                if (part.state == .refused and new != null) {
+                    if (new.?.first > at) part.end = @min(part.end, new.?.first);
+                    if (new.?.first == at) part.end = @min(part.end, new.?.end);
+                }
+                try result.append(self.builder.scratch, part);
+                at = part.end;
+            } else {
+                const next = if (new != null and new.?.first == at) new.?.end else at + 1;
+                try result.append(self.builder.scratch, .{
+                    .first = at,
+                    .end = @min(next, end),
+                    .typeface = clusters[stop - 1].typeface,
+                    .glyphs = .{ 0, 0 },
+                    .width = 0,
+                    .advance = 0,
+                    .state = .refused,
+                });
+                at = @min(next, end);
+            }
+        }
+        i = stop;
+    }
+    return result.items;
+}
+
+fn shapeWith(self: *Paragraph, own: Font, typeface: *Typeface) Error![]const Cluster {
+    const Setting = font.Shaper.Setting;
+    var settings: std.ArrayList(Setting) = .initBuffer(try self.builder.scratch.alloc(Setting, 2));
+    if (own.small_caps) settings.appendAssumeCapacity(.{ .tag = "smcp".* });
+    if (!own.kerning) settings.appendAssumeCapacity(.{ .tag = "kern".*, .value = 0 });
+    var result: std.ArrayList(Cluster) = .empty;
+    for (self.runs) |*run| {
+        // The rules of a script with joined letters take several times as long.
+        const cost: u32 = if (run.complex or run.is_rtl) 1 else 4;
+        try self.builder.count(1 + (run.end - run.first) / cost);
+        try self.shapeRun(run, typeface, settings.items, &result);
+    }
+    return result.items;
+}
+
+fn shapeRun(
+    self: *Paragraph,
+    run: *const Run,
+    typeface: *Typeface,
+    settings: []const font.Shaper.Setting,
+    result: *std.ArrayList(Cluster),
+) Error!void {
+    const scratch = self.builder.scratch;
+    const gpa = self.builder.typefaces.gpa;
+    const start = self.offsets[run.context[0]];
+    const text = self.bytes[start..self.offsets[run.context[1]]];
+    const room = &typeface.shaped;
+    // It says only at the end that it needed more.
+    const usual = 2 * (run.end - run.first);
+    if (room.items.len < usual) try room.resize(gpa, usual);
+    const found = while (true) {
+        break typeface.shaper.shapeRange(gpa, text, .{
+            .start = self.offsets[run.first] - start,
+            .end = self.offsets[run.end] - start,
+        }, .{
+            .script = run.script,
+            .complex = run.complex,
+            .direction = if (run.is_rtl) .rtl else .ltr,
+            .ppem = typeface.shaper.face.units_per_em,
+            .style = .{ .features = settings },
+        }, room.items) catch |err| switch (err) {
+            error.OutOfMemory => |e| return e,
+            error.OutputTooSmall => {
+                try room.resize(gpa, 2 * room.items.len);
+                continue;
+            },
+            else => return result.append(scratch, .{
+                .first = run.first,
+                .end = run.end,
+                .typeface = typeface,
+                .glyphs = .{ 0, 0 },
+                .width = 0,
+                .advance = 0,
+                .state = .refused,
+            }),
+        };
+    };
+    const before = result.items.len;
+    var i: usize = 0;
+    while (i < found.len) {
+        const offset = found[i].cluster;
+        const first = self.glyphs.items.len;
+        var cluster: Cluster = .{
+            .first = self.characterAt(start + offset),
+            .end = undefined,
+            .typeface = typeface,
+            .glyphs = undefined,
+            .width = 0,
+            .advance = 0,
+        };
+        while (i < found.len and found[i].cluster == offset) : (i += 1) {
+            const glyph = found[i];
+            const advance = units(glyph.x_advance);
+            try self.glyphs.append(scratch, .{
+                .id = @intCast(glyph.id),
+                .x = cluster.advance + units(glyph.x_offset),
+                .y = units(glyph.y_offset),
+            });
+            cluster.advance += advance;
+            cluster.width = @max(cluster.width, advance);
+            if (glyph.id == 0) cluster.state = .missing;
+        }
+        cluster.glyphs = .{ @intCast(first), @intCast(self.glyphs.items.len) };
+        try result.append(scratch, cluster);
+    }
+    const added = result.items[before..];
+    if (run.is_rtl) mem.reverse(Cluster, added);
+    for (added, 1..) |*cluster, next|
+        cluster.end = if (next < added.len) added[next].first else run.end;
+}
+
+/// The shaper counts in 26.6 pixels, of which it has as many as the font units.
+fn units(n: i32) f64 {
+    return @as(f64, @floatFromInt(n)) / 64;
+}
+
+fn characterAt(self: *const Paragraph, offset: u32) u32 {
+    return @intCast(std.sort.lowerBound(u32, self.offsets, offset, struct {
+        fn order(a: u32, b: u32) std.math.Order {
+            return std.math.order(a, b);
+        }
+    }.order));
+}

@@ -48,6 +48,17 @@
             .hash = "compress-0.4.0-VxR1WnphPACdWf7g-MHTuia3HdkBRgnfD60TsKhyZXSR",
             .lazy = true,
         },
+        // For the option `text`. Both have one version of baskingspot/text.
+        .text = .{
+            .url = "git+https://github.com/baskingspot/text#28ec49b8c29ef6860b996b8fa1a4099632d1153e",
+            .hash = "text-0.0.0-Aw0luemuEwB6B1BdbK6VdeX9fVNTufkpQQlnybXxEXip",
+            .lazy = true,
+        },
+        .font = .{
+            .url = "git+https://github.com/baskingspot/font#1d36682ab50dfc56f7a847be23202634ad12d0cb",
+            .hash = "font-0.0.0-oiPwjhPvCgCzDF7sqsbI1gkw73pJmU6z1-An65Djar5t",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",

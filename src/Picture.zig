@@ -119,6 +119,7 @@ fn document(builder: *Builder, bytes: []const u8) Error!?Picture {
         .scratch = builder.scratch,
         .elements = &elements,
         .options = &options,
+        .typefaces = builder.typefaces,
         .nodes = builder.nodes,
         .depth = builder.depth,
         .deepest = builder.depth,

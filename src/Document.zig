@@ -17,6 +17,9 @@ const Picture = @import("Picture.zig");
 const Renderer = @import("Renderer.zig");
 const Transform = @import("Transform.zig");
 const Tree = @import("Tree.zig");
+const Typefaces = @import("Typefaces.zig");
+
+pub const Fonts = @import("Fonts.zig");
 
 const Document = @This();
 
@@ -32,6 +35,8 @@ pub const Feature = enum {
     foreign_object,
     /// One in a format that this build does not read.
     image,
+    /// Vertical text, what the font package cannot shape or draw, and all text
+    /// without `Options.fonts` or in a build without the option `text`.
     text,
     vector_effect,
 };
@@ -46,6 +51,7 @@ pub const Options = struct {
     languages: []const []const u8 = &.{"en"},
     /// Without it, links that leave the document lead nowhere.
     loader: ?Loader = null,
+    fonts: ?Fonts = null,
     limits: Limits = .{},
 };
 
@@ -105,11 +111,14 @@ pub fn parse(gpa: Allocator, bytes: []const u8, options: Options) ParseError!Doc
     var own = options;
     const plain = try gzip.unpack(scratch.allocator(), bytes, &own.limits.unpacked);
     const elements: Elements = try .parse(scratch.allocator(), plain, &own.limits);
+    var typefaces: Typefaces = .{ .gpa = gpa };
+    defer typefaces.deinit();
     var builder: Builder = .{
         .arena = arena.allocator(),
         .scratch = scratch.allocator(),
         .elements = &elements,
         .options = &own,
+        .typefaces = &typefaces,
     };
     const tree = try builder.build();
     return .{
