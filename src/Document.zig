@@ -568,6 +568,7 @@ test "however large a filter is, it cannot ask for endless work" {
 
 test {
     _ = Elements;
+    _ = @import("FontStyle.zig");
     _ = Layer;
     _ = Memory;
     _ = @import("outline.zig");

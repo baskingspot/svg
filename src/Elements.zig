@@ -11,6 +11,7 @@ const raster = @import("raster");
 
 const css = @import("css.zig");
 const Limits = @import("Document.zig").Limits;
+const FontStyle = @import("FontStyle.zig");
 const xml = @import("xml.zig");
 
 const Elements = @This();
@@ -70,6 +71,9 @@ pub const Tag = enum {
     @"switch",
     symbol,
     text,
+    textPath,
+    tref,
+    tspan,
     use,
     filter,
     unknown,
@@ -82,6 +86,8 @@ pub const Key = enum {
     cx,
     cy,
     d,
+    dx,
+    dy,
     filterUnits,
     fr,
     fx,
@@ -90,6 +96,7 @@ pub const Key = enum {
     gradientUnits,
     height,
     href,
+    lengthAdjust,
     markerHeight,
     markerUnits,
     markerWidth,
@@ -97,6 +104,7 @@ pub const Key = enum {
     maskUnits,
     offset,
     orient,
+    path,
     pathLength,
     patternContentUnits,
     patternTransform,
@@ -109,10 +117,14 @@ pub const Key = enum {
     refY,
     requiredExtensions,
     requiredFeatures,
+    rotate,
     rx,
     ry,
+    space,
     spreadMethod,
+    startOffset,
     systemLanguage,
+    textLength,
     viewBox,
     width,
     x,
@@ -122,23 +134,36 @@ pub const Key = enum {
     y1,
     y2,
     // Only in style sheets and style attributes.
+    @"font-kerning",
     isolation,
     @"mix-blend-mode",
     // In both.
+    @"alignment-baseline",
     @"background-color",
+    @"baseline-shift",
     @"clip-path",
     @"clip-rule",
     color,
     @"color-interpolation",
     @"color-interpolation-filters",
     display,
+    @"dominant-baseline",
     fill,
     @"fill-opacity",
     @"fill-rule",
     filter,
     @"flood-color",
     @"flood-opacity",
+    @"font-family",
+    @"font-optical-sizing",
     @"font-size",
+    @"font-stretch",
+    @"font-style",
+    @"font-variant",
+    @"font-variation-settings",
+    @"font-weight",
+    kerning,
+    @"letter-spacing",
     @"lighting-color",
     @"image-rendering",
     @"marker-end",
@@ -160,17 +185,22 @@ pub const Key = enum {
     @"stroke-miterlimit",
     @"stroke-opacity",
     @"stroke-width",
+    @"text-anchor",
+    @"text-decoration",
+    @"text-rendering",
     transform,
     @"transform-origin",
     @"vector-effect",
     visibility,
+    @"word-spacing",
+    @"writing-mode",
 
     fn isAttribute(key: Key) bool {
-        return key != .isolation and key != .@"mix-blend-mode";
+        return key != .@"font-kerning" and key != .isolation and key != .@"mix-blend-mode";
     }
 
     fn isProperty(key: Key) bool {
-        return @backingInt(key) >= @backingInt(Key.isolation);
+        return @backingInt(key) >= @backingInt(Key.@"font-kerning");
     }
 };
 
@@ -186,6 +216,9 @@ pub const Element = struct {
     next: ?*Element = null,
     previous: ?*Element = null,
     attributes: []const xml.Attribute,
+    /// The characters in it before the first child, and those after it.
+    text: []const u8 = "",
+    tail: []const u8 = "",
     properties: []const Property = &.{},
     /// How often reading them again counts as an element.
     cost: usize = 1,
@@ -275,6 +308,7 @@ pub fn parse(arena: Allocator, bytes: []const u8, limits: *Limits) !Elements {
         },
         .text => |text| if (current) |element| {
             if (element.tag == .style) try sheet.appendSlice(arena, text);
+            if (element.last) |last| last.tail = text else element.text = text;
         },
     };
     if (root == null or root.?.tag != .svg) return error.InvalidSvg;
@@ -348,7 +382,10 @@ const Cascade = struct {
         var text: usize = 0;
         for (element.properties) |property| {
             if (property.key == .href and element.tag == .image) continue;
-            if (property.key != .d and property.key != .points) text += property.value.len;
+            switch (property.key) {
+                .d, .path, .points => {},
+                else => text += property.value.len,
+            }
         }
         element.cost = 1 + text / 256;
     }
@@ -359,7 +396,20 @@ const Cascade = struct {
                 try self.set(key, declaration);
             return;
         }
-        // The text renderer needs the other parts of the font shorthand too.
+        if (mem.eql(u8, declaration.name, "font")) {
+            const font = FontStyle.Shorthand.parse(declaration.value) orelse return;
+            for ([_]Key{
+                .@"font-style", .@"font-variant", .@"font-weight",  .@"font-stretch",
+                .@"font-size",  .@"font-family",  .@"font-kerning",
+            }, [_]?[]const u8{
+                font.style, font.variant, font.weight, font.stretch, font.size, font.family, null,
+            }) |key, text| {
+                var own = declaration;
+                own.value = text orelse "normal";
+                try self.set(key, own);
+            }
+            return;
+        }
         const key = std.meta.stringToEnum(Key, declaration.name) orelse return;
         if (key.isProperty()) try self.set(key, declaration);
     }
