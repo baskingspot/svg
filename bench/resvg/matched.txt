@@ -1440,6 +1440,14 @@ text/baseline-shift/sub.svg
 text/baseline-shift/super-without-OS2-table.svg
 text/baseline-shift/super.svg
 text/baseline-shift/with-rotate.svg
+text/color-font/cbdt.svg
+text/color-font/colrv0.svg
+text/color-font/colrv1.svg
+text/color-font/compound-emojis.svg
+text/color-font/mixed-text-rtl.svg
+text/color-font/mixed-text.svg
+text/color-font/sbix.svg
+text/color-font/svg.svg
 text/direction/rtl.svg
 text/dominant-baseline/alignment-baseline-and-baseline-shift-on-tspans.svg
 text/dominant-baseline/alignment-baseline=baseline-on-tspan.svg
