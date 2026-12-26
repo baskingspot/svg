@@ -1,4 +1,4 @@
-//! SVG path data for fills and strokes. Keep calculations in user space until command emission.
+//! SVG path data. Positions are f64 until a command holds them.
 
 const std = @import("std");
 const math = std.math;
@@ -9,54 +9,17 @@ const raster = @import("raster");
 
 const Input = @import("Input.zig");
 const Vec = Input.Vec;
-const Transform = @import("Transform.zig");
 
 const zero: Vec = @splat(0);
-const bytes_max = 128 * 1024;
 
-/// A fill closes every contour. A stroke leaves those open that the path does not close.
-pub const Use = enum { fill, stroke };
-
-/// Returns a prefix of out. On error discard its contents. A mistake in the data
-/// is not one: the path ends with the last segment before it, as SVG asks. Moving
-/// alone emits nothing, so bound source bytes independently of the commands.
-pub fn emit(
-    data: []const u8,
-    transform: Transform,
-    use: Use,
-    out: []raster.Command,
-) ![]const raster.Command {
-    if (data.len > bytes_max) return error.PathCapacity;
-    var commands: std.ArrayList(raster.Command) = .initBuffer(out);
-    append(full, &commands, data, transform, use) catch |err| switch (err) {
-        error.OutOfMemory => return error.PathCapacity,
-        else => |other| return other,
-    };
-    return commands.items;
-}
-
-/// Keeps a list from growing out of its buffer.
-const full: Allocator = .{ .ptr = undefined, .vtable = &.{
-    .alloc = Allocator.noAlloc,
-    .resize = Allocator.noResize,
-    .remap = Allocator.noRemap,
-    .free = Allocator.noFree,
-} };
-
-/// Add the contours of path data, up to the first mistake in it.
+/// Add the contours of path data, up to the last segment before a mistake in
+/// it, as SVG asks. Those that the path does not close stay open.
 pub fn append(
     gpa: Allocator,
     commands: *std.ArrayList(raster.Command),
     data: []const u8,
-    transform: Transform,
-    use: Use,
 ) !void {
-    var path: Path = .{
-        .gpa = gpa,
-        .transform = transform,
-        .use = use,
-        .commands = commands,
-    };
+    var path: Path = .{ .gpa = gpa, .commands = commands };
     var input: Input = .{ .rest = data };
     var repeat: u8 = 0;
     input.space();
@@ -82,12 +45,9 @@ pub fn append(
         };
         input.space();
     }
-    try path.end();
 }
 
 const Path = struct {
-    transform: Transform,
-    use: Use,
     gpa: Allocator,
     commands: *std.ArrayList(raster.Command),
     current: Vec = zero,
@@ -97,25 +57,15 @@ const Path = struct {
     cubic_control: ?Vec = null,
     quad_control: ?Vec = null,
 
-    fn point(path: *const Path, v: Vec) !raster.Point {
+    fn point(v: Vec) !raster.Point {
         if (!@reduce(.And, @abs(v) < scale(Input.overflow))) return error.InvalidPath;
-        return path.transform.apply(v[0], v[1]);
-    }
-
-    fn end(path: *Path) !void {
-        if (path.use == .fill) try path.close();
-        path.open = false;
-    }
-
-    fn close(path: *Path) !void {
-        if (path.open) try path.commands.append(path.gpa, .close);
-        path.open = false;
+        return .{ .x = @floatCast(v[0]), .y = @floatCast(v[1]) };
     }
 
     fn draw(path: *Path, command: raster.Command) !void {
         path.moved = false;
         if (!path.open) {
-            try path.commands.append(path.gpa, .{ .move = try path.point(path.start) });
+            try path.commands.append(path.gpa, .{ .move = try point(path.start) });
             path.open = true;
         }
         try path.commands.append(path.gpa, command);
@@ -129,17 +79,18 @@ const Path = struct {
         var quad: ?Vec = null;
         switch (kind) {
             'M' => {
-                try path.end();
+                path.open = false;
                 path.start = origin + try in.pair();
                 path.current = path.start;
                 path.moved = true;
             },
             'Z' => {
                 // A contour without length shows as a dot between round caps.
-                if (path.use == .stroke and path.moved)
-                    try path.draw(.{ .line = try path.point(path.start) });
+                if (path.moved)
+                    try path.draw(.{ .line = try point(path.start) });
                 path.moved = false;
-                try path.close();
+                if (path.open) try path.commands.append(path.gpa, .close);
+                path.open = false;
                 path.current = path.start;
             },
             'L', 'H', 'V' => {
@@ -148,7 +99,7 @@ const Path = struct {
                     'V' => .{ from[0], origin[1] + try in.coordinate() },
                     else => origin + try in.pair(),
                 };
-                try path.draw(.{ .line = try path.point(path.current) });
+                try path.draw(.{ .line = try point(path.current) });
             },
             'C', 'S' => {
                 const first = if (kind == 'C')
@@ -158,9 +109,9 @@ const Path = struct {
                 cubic = origin + try in.pair();
                 path.current = origin + try in.pair();
                 try path.draw(.{ .cubic = .{
-                    .control1 = try path.point(first),
-                    .control2 = try path.point(cubic.?),
-                    .to = try path.point(path.current),
+                    .control1 = try point(first),
+                    .control2 = try point(cubic.?),
+                    .to = try point(path.current),
                 } });
             },
             'Q', 'T' => {
@@ -170,8 +121,8 @@ const Path = struct {
                     from + (from - (path.quad_control orelse from));
                 path.current = origin + try in.pair();
                 try path.draw(.{ .quad = .{
-                    .control = try path.point(quad.?),
-                    .to = try path.point(path.current),
+                    .control = try point(quad.?),
+                    .to = try point(path.current),
                 } });
             },
             'A' => {
@@ -193,7 +144,7 @@ const Path = struct {
     // the start instead of adding a distant center back to a tiny arc.
     fn arc(path: *Path, radii: Vec, degrees: f64, large: bool, sweep: bool, to: Vec) !void {
         if (@reduce(.And, path.current == to)) return;
-        if (radii[0] == 0 or radii[1] == 0) return path.draw(.{ .line = try path.point(to) });
+        if (radii[0] == 0 or radii[1] == 0) return path.draw(.{ .line = try point(to) });
         const angle = @mod(degrees, 360) * (math.pi / 180.0);
         const rotation: Vec = .{ @cos(angle), @sin(angle) };
         const inverse: Vec = .{ rotation[0], -rotation[1] };
@@ -229,9 +180,9 @@ const Path = struct {
             );
             const next = rotate(perpendicular(unit) * tangent * size, rotation);
             try path.draw(.{ .cubic = .{
-                .control1 = try path.point(previous + control),
-                .control2 = try path.point(stop - next),
-                .to = try path.point(stop),
+                .control1 = try point(previous + control),
+                .control2 = try point(stop - next),
+                .to = try point(stop),
             } });
             previous = stop;
             control = next;
@@ -252,23 +203,26 @@ fn rotate(v: Vec, rotation: Vec) Vec {
 }
 
 fn parse(data: []const u8, out: []raster.Command) ![]const raster.Command {
-    return emit(data, .{}, .fill, out);
+    var commands: std.ArrayList(raster.Command) = .empty;
+    defer commands.deinit(testing.allocator);
+    try append(testing.allocator, &commands, data);
+    @memcpy(out[0..commands.items.len], commands.items);
+    return out[0..commands.items.len];
 }
 
-test "implicit lines, fill closure, and current position after close" {
-    var out: [12]raster.Command = undefined;
+test "implicit lines, open and closed contours, and current position after close" {
+    var out: [10]raster.Command = undefined;
     const commands = try parse(" m.5.25 1e1-2 H4,5 v+3 m2 1 3 4 Zz l5 6 M9 9", &out);
-    try testing.expectEqual(12, commands.len);
+    try testing.expectEqual(10, commands.len);
     try testing.expectEqual(raster.Point{ .x = 10.5, .y = -1.75 }, commands[1].line);
     try testing.expectEqual(raster.Point{ .x = 5, .y = 1.25 }, commands[4].line);
-    try testing.expect(commands[5] == .close);
-    try testing.expectEqual(raster.Point{ .x = 7, .y = 2.25 }, commands[6].move);
-    try testing.expectEqual(raster.Point{ .x = 10, .y = 6.25 }, commands[7].line);
-    try testing.expect(commands[8] == .close);
-    try testing.expectEqual(commands[6].move, commands[9].move);
-    try testing.expectEqual(raster.Point{ .x = 12, .y = 8.25 }, commands[10].line);
-    try testing.expect(commands[11] == .close);
-    try testing.expectEqual(0, (try parse("M0 0z m1 2", &.{})).len);
+    try testing.expectEqual(raster.Point{ .x = 7, .y = 2.25 }, commands[5].move);
+    try testing.expectEqual(raster.Point{ .x = 10, .y = 6.25 }, commands[6].line);
+    try testing.expect(commands[7] == .close);
+    try testing.expectEqual(commands[5].move, commands[8].move);
+    try testing.expectEqual(raster.Point{ .x = 12, .y = 8.25 }, commands[9].line);
+    // The first contour is a dot.
+    try testing.expectEqual(3, (try parse("M0 0z m1 2", &out)).len);
     try testing.expectEqual(0, (try parse("\t\r\n", &.{})).len);
 }
 
@@ -286,13 +240,13 @@ test "smooth controls reflect only the previous curve of the same family" {
 test "packed flags, rotated ellipse, opposite sweep and large arc" {
     var out: [6]raster.Command = undefined;
     const commands = try parse("M0 2a2 1 90 01-1-2 2 1 90 000 2", &out);
-    try testing.expectEqual(4, commands.len);
+    try testing.expectEqual(3, commands.len);
     try testing.expectApproxEqAbs(-0.552285, commands[1].cubic.control1.x, 1e-5);
     try testing.expectApproxEqAbs(1.10457, commands[1].cubic.control2.y, 1e-5);
     try testing.expectEqual(raster.Point{ .x = -1, .y = 0 }, commands[1].cubic.to);
     try testing.expect(commands[2].cubic.control1.x < -1);
     const large = try parse("M1 0A1 1 0 10 0 1", &out);
-    try testing.expectEqual(5, large.len);
+    try testing.expectEqual(4, large.len);
     try testing.expectApproxEqAbs(-1, large[1].cubic.to.y, 1e-6);
     try testing.expectApproxEqAbs(-1, large[2].cubic.to.x, 1e-6);
     try testing.expectEqual(raster.Point{ .x = 0, .y = 1 }, large[3].cubic.to);
@@ -334,7 +288,7 @@ test "a path ends before a mistake, and only finite output is valid" {
         .{ "M1 2H5V9h1e L1 1", 3 }, .{ "M1 2H5V9Q3 4zL1 1", 3 },  .{ "M1 2H5V9M3M4 4L5 5", 3 },
     }) |case| {
         errdefer std.debug.print("{s}\n", .{case[0]});
-        const commands = try emit(case[0], .{}, .stroke, &out);
+        const commands = try parse(case[0], &out);
         try testing.expectEqual(case[1], commands.len);
         try testing.expectEqual(raster.Point{ .x = 5, .y = 9 }, commands[2].line);
     }
@@ -342,17 +296,8 @@ test "a path ends before a mistake, and only finite output is valid" {
         try testing.expectError(error.InvalidPath, parse(infinite, &out));
 }
 
-test "bounds include implicit closure and empty input work" {
-    var out: [3]raster.Command = undefined;
-    try testing.expectError(error.PathCapacity, parse("M0 0H1", out[0..2]));
-    try testing.expectEqual(3, (try parse("M0 0H1m2 3", &out)).len);
-    const spaces: [bytes_max + 1]u8 = @splat(' ');
-    try testing.expectError(error.PathCapacity, parse(&spaces, &out));
-    try testing.expectEqual(0, (try parse(spaces[0..bytes_max], &out)).len);
-}
-
 test "a decimal semicircle still fits two cubic segments" {
-    var out: [4]raster.Command = undefined;
+    var out: [5]raster.Command = undefined;
     try testing.expectEqual(4, (try parse("M.2 .5A.05 .05 0 11 .3 .5Z", &out)).len);
-    try testing.expectError(error.PathCapacity, parse("M.2 .5A.05 .05 0 11 .299 .5Z", &out));
+    try testing.expectEqual(5, (try parse("M.2 .5A.05 .05 0 11 .299 .5Z", &out)).len);
 }

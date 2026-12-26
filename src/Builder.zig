@@ -233,9 +233,11 @@ pub const Context = struct {
         server: Server,
         transform: Transform,
         path: *Tree.Path,
-        use: path.Use,
+        use: Use,
     }) = .empty,
 };
+
+const Use = enum { fill, stroke };
 
 /// A group whose children are still coming.
 pub const Frame = struct {
@@ -939,7 +941,7 @@ fn outlineOf(
             if (e.tag == .path) {
                 self.commands.clearRetainingCapacity();
                 const data = e.get(.d) orelse "";
-                const read = path.append(self.scratch, &self.commands, data, .{}, .stroke);
+                const read = path.append(self.scratch, &self.commands, data);
                 read catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => self.commands.clearRetainingCapacity(),
@@ -1063,7 +1065,7 @@ fn paint(
     scope: *const Scope,
     state: *const State,
     mark: Mark,
-    use: path.Use,
+    use: Use,
 ) Error!?Tree.Paint {
     var source = scope;
     var around = state;

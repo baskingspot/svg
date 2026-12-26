@@ -1,4 +1,4 @@
-//! Lists of numbers as SVG writes them, in paths, points, transforms and view boxes.
+//! Lists of numbers as SVG writes them in path data.
 //! Numbers can run together (1.2.3, 1e-2-3), and each arc flag takes one byte.
 
 const std = @import("std");
@@ -57,12 +57,7 @@ fn token(in: *Input) ![]const u8 {
     return start[0 .. start.len - in.rest.len];
 }
 
-pub fn number(in: *Input) !f64 {
-    const value = std.fmt.parseFloat(f64, try in.token()) catch return error.InvalidNumber;
-    return if (math.isFinite(value)) value else error.InvalidNumber;
-}
-
-/// A number that fits an f32 too, as positions must. One that doesn't is well
+/// A number that fits an f32, as positions must. One that doesn't is well
 /// written, so tell it from a mistake.
 pub fn coordinate(in: *Input) !f64 {
     const bytes = try in.token();

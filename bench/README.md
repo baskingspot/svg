@@ -22,8 +22,8 @@ reports missing names separately. The full run counts every SVG path under the s
 directory, including aliases and RTL variants. Use the same Adwaita package
 version or pass the same snapshot with `--root` when comparing runs.
 
-Coverage counts successful Zig renders over selected paths. The report lists
-each rejected path with its Zig error. Alpha MAE averages absolute differences
+Coverage counts complete renders over selected paths. The report lists each
+other path with its error or what `Document.unsupported` names. Alpha MAE averages absolute differences
 in 8-bit alpha over all pixels of successful renders, including transparent
 pixels. Lower is better; zero means identical masks. The ten highest per-icon
 means come first. Adapter crashes and reference failures stop the run.
@@ -49,22 +49,22 @@ Times are microseconds per draw, excluding file I/O and output comparisons.
 The adapter checks the last draw against warmup; the driver checks output
 size, repeatability, nonempty alpha and optional reference alpha MAE.
 
-- `full_us` includes parsing, rasterization, blending and copying the result
-  in ReleaseFast. This package has no retained SVG. `blank_us` substitutes a
+- `full_us` includes `Document.parse`, one `render` and allocation from an arena
+  that keeps its memory, in ReleaseFast. `blank_us` substitutes a
   blank mask for rasterization, keeping XML, style, geometry, transforms,
   clipping, buffer clears, empty-mask traversal and output copy. It estimates
   front-end cost, not pure parse time. The difference includes blending.
 - `ref_us` includes constructing and releasing a fresh librsvg handle each
   time. `cached_ref_us` reuses a parsed handle. Both clear and reuse the
   same Cairo image surface and context.
-- `scratch_B` is the fixed reusable `svg.Scratch` size, separate from input
+- `memory_B` is what that arena holds after the draws, separate from input
   and output. Peak RSS in KiB covers the entire process including libraries
   and the adapter's extra comparison buffer. It measures resident pages,
   not allocation traffic or the cost of another icon in a running app.
 
 The 13 file manager icons use Adwaita (`--root` as above). Generated cases include
 a 480-vertex star at two sizes, 64 circles, a mosaic of 64 transformed
-160-vertex stars and 32 overlapping translucent layers at the 256px limit.
+160-vertex stars and 32 overlapping translucent layers at 256 pixels.
 Others stroke 13 curves with round caps, fill the canvas with a linear and a
-radial gradient, and put 32 layers on it. The one with 385 leaves exercises
-rejection. Missing and rejected inputs get no timings.
+radial gradient, and put 32 layers on it. Missing and rejected inputs get no
+timings.

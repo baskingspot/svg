@@ -4,7 +4,7 @@ Working notes for AI coding agents in baskingspot/svg.
 
 ## What this is
 
-An SVG icon renderer in Zig: fills, strokes, and gradients to caller-owned pixels, with no C. It is incubating: unstable, with no promises about its API.
+An SVG renderer in Zig that draws what resvg draws to caller-owned pixels, with no C. It is incubating: unstable, with no promises about its API.
 
 The code came from Framezero at commit `1f82b9f`. `docs/slop/design.md` says why it works the way it does. Read it before changing behavior, and update it when a decision changes.
 

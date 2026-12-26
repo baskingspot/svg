@@ -60,7 +60,6 @@ def cases(root):
                   '</radialGradient><path d="M0 0H256V256H0Z" fill="url(#a)"/><circle cx="128" cy="128" r="120" '
                   'fill="url(#b)"/>'), 256, 10
     yield fixture("groups", '<g opacity=".5"><circle cx="128" cy="128" r="14"/></g>' * 32), 256, 5
-    yield fixture("too-many", tiles * 6 + '<circle r="1"/>'), 256, 1
 
 
 def measure(binary, path, size, count, runs):
@@ -91,7 +90,7 @@ def main():
     if args.runs < 1:
         parser.error("need at least one run")
     build(args.reference)
-    print("name side input_B output_B scratch_B rss_KiB full_us blank_us", end="")
+    print("name side input_B output_B memory_B rss_KiB full_us blank_us", end="")
     print(" baseline_us" if args.baseline else "", end="")
     print(" ref_us cached_ref_us ref_rss_KiB alpha_MAE" if args.reference else "")
     for path, size, count in cases(args.root):
@@ -106,11 +105,11 @@ def main():
         if isinstance(result, str):
             print("Rejected:", path.name, result)
             continue
-        pixels, full, scratch, rss = result
+        pixels, full, memory, rss = result
         blank, front, _, _ = measure(OUT / "blank", path, size, count, args.runs)
         if any(blank) or not any(pixels[3::4]):
             raise ValueError(f"unexpected coverage: {path}")
-        print(path.stem, size, path.stat().st_size, len(pixels), scratch, rss, f"{full:.2f} {front:.2f}", end="")
+        print(path.stem, size, path.stat().st_size, len(pixels), memory, rss, f"{full:.2f} {front:.2f}", end="")
         if args.baseline:
             print(f" {previous[1]:.2f}", end="")
         if args.reference:

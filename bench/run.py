@@ -20,8 +20,8 @@ def main():
     parser.add_argument("--size", type=int, default=20, help="square side in pixels (default 20)")
     parser.add_argument("--root", type=Path, default=ADWAITA, help="Adwaita symbolic directory")
     args = parser.parse_args()
-    if not 1 <= args.size <= 256:
-        parser.error("size must be between 1 and 256")
+    if args.size < 1:
+        parser.error("size must be at least 1")
     paths = sorted(args.root.rglob("*.svg"))
     if args.files:
         names = {f"{name}-symbolic.svg" for name in FILES}

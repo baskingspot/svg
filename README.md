@@ -1,33 +1,37 @@
 # svg
 
-An SVG icon renderer in Zig: fills, strokes, and gradients to caller-owned pixels, with no C.
+An SVG renderer in Zig that draws what [resvg](https://github.com/linebender/resvg) draws to caller-owned pixels, with no C.
 
-It draws the desktop icons in [Framezero](https://tangled.org/rockorager.dev/framezero) apps. It allocates nothing, and an error leaves the output as it was. It refuses what it cannot draw, because an icon drawn wrong is worse than one refused.
+It draws icons as well as large files, at any size, with your allocator. An error leaves the output as it was.
 
 ```zig
-const svg = @import("svg");
+const Document = @import("svg").Document;
 
-var scratch: svg.Scratch = undefined;
+var document: Document = try .parse(gpa, bytes, .{ .current_color = 0xff336699 });
+defer document.deinit(gpa);
 var pixels: [24 * 24 * 4]u8 = undefined;
-try svg.render(bytes, &scratch, 24, 24, &pixels, 0xff336699);
+try document.render(gpa, .{ .pixels = &pixels, .width = 24, .height = 24 });
 ```
 
 This project is incubating. It is unstable and its API will change, so pin a commit.
 
 ## What is in it
 
-- `render` writes premultiplied BGRA8. The last argument is `currentColor` as 0xAARRGGBB.
-- `mask` writes a square of 8-bit alpha, for an icon you tint when you draw it.
-- `Scratch` is all the working memory, about 1.3 MB. Reuse one per thread.
+- `Document.parse` reads a file. You can then draw it many times, from several threads at once.
+- `Document.width` and `height` are the size that the file asks for, in pixels.
+- `Document.render` draws the file as large as fits, in the middle. `format` is straight or premultiplied RGBA or BGRA, or `.a8` for only alpha, such as for an icon you tint when you draw it.
+- `Document.unsupported` names what the file uses that was left out. Check it if half an image is worse than none.
+- `Options.loader` gets the files that a document links to. svg opens none itself.
+- `Options.limits`, `Target.work_max` and `Target.memory_max` bound what a file from a stranger can cost.
 
-It draws paths, the basic shapes, `<use>`, groups with transforms and opacity, clip paths, strokes with dashes, linear and radial gradients, and class rules in style sheets. The file needs a view box or pixel dimensions.
+It draws shapes, strokes, gradients, patterns, markers, `<use>`, nested files, clip paths, masks, blend modes, filters and images, with style sheets inside the file.
 
-Limits are 256 pixels per side, 256 KiB of input, 32 nested elements, 327 shapes, 3,072 commands and 8,192 flattened edges per shape, and 262,144 edges in all.
+To draw many small files, pass the allocator of an arena and reset it after each one.
 
 Not implemented:
 
-- Filters, masks, images, text and external resources.
-- Most color names: hex, `rgb()`, `currentColor` and the 16 basic names work.
+- Text, `<foreignObject>` and `vector-effect`. `Document.unsupported` names them.
+- Animation and scripts.
 
 ## Install
 
@@ -40,13 +44,15 @@ const svg = b.dependency("svg", .{ .target = target, .optimize = optimize });
 exe.root_module.addImport("svg", svg.module("svg"));
 ```
 
+PNG, JPEG, GIF and WebP images need a decoder, and so do compressed files (`.svgz`). Both are off by default. Pass `.image = true` or `.gzip = true` to `b.dependency` to have them.
+
 svg builds with Zig 0.17. It depends on [raster](https://github.com/baskingspot/raster).
 
 ## Work on it
 
 Direnv loads the dev shell, and `just ci` runs what CI runs.
 
-`just campaign` compares many seeded files with pixels painted from their geometry, and `just campaign -Dseed=42` replays one. [`bench/README.md`](bench/README.md) describes the comparisons with resvg and librsvg.
+`just score` compares the renderer with resvg on resvg's own test suite, which it downloads first. `just campaign` compares many seeded files with pixels painted from their geometry, and `just campaign -Dseed=42` replays one. [`bench/README.md`](bench/README.md) describes the comparisons with resvg and librsvg.
 
 ## License
 

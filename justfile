@@ -1,4 +1,4 @@
-# svg: An SVG icon renderer in Zig: fills, strokes, and gradients to caller-owned pixels, with no C. `just --list` shows the recipes.
+# svg: An SVG renderer in Zig that draws what resvg draws to caller-owned pixels, with no C. `just --list` shows the recipes.
 # AGENTS.md holds the working conventions.
 
 [private]
@@ -43,4 +43,4 @@ fmt:
 
 [doc("Everything CI runs")]
 [group("ci")]
-ci: test lint
+ci: test lint score
