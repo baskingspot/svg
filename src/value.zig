@@ -220,7 +220,7 @@ pub fn paintOrder(bytes: []const u8) [3]Layer {
         if (scanner.atEnd()) break;
         const layer = std.meta.stringToEnum(Layer, scanner.ident()) orelse return default;
         const found = mem.findScalar(Layer, order[i..], layer) orelse return default;
-        mem.copyBackwards(Layer, order[i + 1 ..][0..found], order[i..][0..found]);
+        @memmove(order[i + 1 ..][0..found], order[i..][0..found]);
         order[i] = layer;
     }
     return if (scanner.atEnd()) order else default;
@@ -290,10 +290,10 @@ pub const Filters = struct {
                     '0'...'9', '+', '-', '.' => true,
                     else => false,
                 };
-                const deviation: Length = if (blurred)
-                    try scanner.deviation()
-                else
-                    .{ .number = 0 };
+                var deviation: Length = if (blurred) try scanner.length() else .{ .number = 0 };
+                // As in resvg, a bad one does not blur. In blur() it is an error.
+                if (deviation.number < 0 or deviation.unit == .percent)
+                    deviation = .{ .number = 0 };
                 break :shadow .{ .drop_shadow = .{
                     .color = first orelse scanner.tryColor() orelse .current,
                     .x = x,
@@ -463,7 +463,10 @@ pub const Scanner = struct {
         const quote: ?u8 = if (self.take('"')) '"' else if (self.take('\'')) '\'' else null;
         self.space();
         if (!self.take('#')) return error.InvalidValue;
-        const id = if (quote) |q| mem.trimEnd(u8, self.until(&.{q}), " \t\r\n") else self.until(" )");
+        const id = if (quote) |q|
+            mem.trimEnd(u8, self.until(&.{q}), " \t\r\n")
+        else
+            self.until(" )");
         if (id.len == 0 or mem.findAny(u8, id, "\"'") != null) return error.InvalidValue;
         self.space();
         if (quote) |q| if (!self.take(q)) return error.InvalidValue;
@@ -472,19 +475,15 @@ pub const Scanner = struct {
     }
 
     fn position(self: *Scanner) Error!Position {
-        const names: std.StaticStringMap(Position) = comptime .initComptime(.{
-            .{ "left", Position{ .length = .{ .number = 0, .unit = .percent }, .axis = .x } },
-            .{ "right", Position{ .length = .{ .number = 100, .unit = .percent }, .axis = .x } },
-            .{ "top", Position{ .length = .{ .number = 0, .unit = .percent }, .axis = .y } },
-            .{ "bottom", Position{ .length = .{ .number = 100, .unit = .percent }, .axis = .y } },
-            .{ "center", Position{ .length = .{ .number = 50, .unit = .percent }, .axis = .either } },
-        });
+        const words = [_]struct { []const u8, f64, @FieldType(Position, "axis") }{
+            .{ "left", 0, .x },     .{ "right", 100, .x },      .{ "top", 0, .y },
+            .{ "bottom", 100, .y }, .{ "center", 50, .either },
+        };
         self.space();
-        var after = self.*;
-        if (names.get(after.ident())) |found| {
-            self.* = after;
-            return found;
-        }
+        for (words) |word| if (mem.cutPrefix(u8, self.rest, word[0])) |rest| {
+            self.rest = rest;
+            return .{ .length = .{ .number = word[1], .unit = .percent }, .axis = word[2] };
+        };
         return .{ .length = try self.length(), .axis = .either };
     }
 
@@ -566,7 +565,12 @@ pub const Scanner = struct {
             if (!mem.startsWith(u8, self.rest, ")")) {
                 // The older syntax has a comma here, which is gone by now.
                 if (!self.take('/') and function == .hwb) return error.InvalidValue;
-                result.a = byte(try self.fraction() * 255);
+                // As in resvg, a percentage is only for the other functions.
+                const alpha = switch (function) {
+                    .rgb, .rgba => try self.number(),
+                    .hsl, .hsla, .hwb => try self.fraction(),
+                };
+                result.a = byte(alpha * 255);
                 self.separator();
             }
             try self.close();
@@ -631,7 +635,7 @@ pub const Scanner = struct {
             lightness * (saturation + 1)
         else
             lightness + saturation - lightness * saturation;
-        return fromHue(hue, lightness * 2 - high, high);
+        return fromChannels(wheel(hue, lightness * 2 - high, high));
     }
 
     fn hwb(self: *Scanner) Error!Color {
@@ -643,20 +647,28 @@ pub const Scanner = struct {
             _ = self.take('%');
         }
         const white, const black = parts;
-        if (white + black >= 1) {
-            const gray = byte(white / (white + black) * 255);
-            return .{ .r = gray, .g = gray, .b = gray };
-        }
-        return fromHue(hue, white, 1 - black);
+        if (white + black >= 1) return fromChannels(@splat(white / (white + black)));
+        var channels = wheel(hue, 0, 1);
+        for (&channels) |*c| c.* = c.* * (1 - white - black) + white;
+        return fromChannels(channels);
     }
 
-    /// The color wheel, from its lowest to its highest channel.
-    fn fromHue(degrees: f64, low: f32, high: f32) Color {
-        const hue: f32 = @floatCast(@mod(degrees, 360) / 60);
+    fn fromChannels(channels: [3]f32) Color {
         return .{
-            .r = byte(channel(hue + 2, low, high) * 255),
-            .g = byte(channel(hue, low, high) * 255),
-            .b = byte(channel(hue + 4, low, high) * 255),
+            .r = byte(channels[0] * 255),
+            .g = byte(channels[1] * 255),
+            .b = byte(channels[2] * 255),
+        };
+    }
+
+    /// A pure color, from its lowest to its highest channel.
+    fn wheel(degrees: f64, low: f32, high: f32) [3]f32 {
+        const turned: f32 = @floatCast(@mod(degrees, 360));
+        const hue = turned / 60;
+        return .{
+            channel(hue + 2, low, high),
+            channel(hue, low, high),
+            channel(hue + 4, low, high),
         };
     }
 
@@ -831,21 +843,22 @@ fn expectColor(expected: ?u32, bytes: []const u8) !void {
 
 test "colors in every notation" {
     for ([_]struct { []const u8, ?u32 }{
-        .{ "#1af", 0xff11aaff },                       .{ " #1AF8\n", 0x8811aaff },
-        .{ "#01aBfe", 0xff01abfe },                    .{ "#12345678", 0x78123456 },
-        .{ "#12", null },                              .{ "#12345", null },
-        .{ "#123456789", null },                       .{ "#12g", null },
-        .{ "Red", 0xffff0000 },                        .{ "lightgoldenrodyellow", 0xfffafad2 },
-        .{ "transparent", 0 },                         .{ "reddish", null },
-        .{ "rgb(1,20 , 255)", 0xff0114ff },            .{ "RGB(1.4 1.5 300)", 0xff0102ff },
-        .{ "rgb(10%,-3%,200%)", 0xff1a00ff },          .{ "rgb(1,2,3,.5)", 0x80010203 },
-        .{ "rgba(1 2 3 / 50%)", 0x80010203 },          .{ "rgb(1,2%,3)", null },
-        .{ "rgb(1,2)", null },                         .{ "rgb(1,2,3", null },
-        .{ "rgb (1,2,3)", null },                      .{ "rgb(1,2,3) x", null },
-        .{ "hsl(120, 100%, 25%)", 0xff008000 },        .{ "hsl(-1turn 1 .5)", 0xffff0000 },
-        .{ "hsla(240deg 50% 75% / 0.2)", 0x339f9fdf }, .{ "hwb(60 20% 40%)", 0xff999933 },
-        .{ "hwb(300 80 80 / 1)", 0xff808080 },         .{ "hwb(1 2 3 4)", null },
-        .{ "", null },                                 .{ "url(#a)", null },
+        .{ "#1af", 0xff11aaff },              .{ " #1AF8\n", 0x8811aaff },
+        .{ "#01aBfe", 0xff01abfe },           .{ "#12345678", 0x78123456 },
+        .{ "#12", null },                     .{ "#12345", null },
+        .{ "#123456789", null },              .{ "#12g", null },
+        .{ "Red", 0xffff0000 },               .{ "lightgoldenrodyellow", 0xfffafad2 },
+        .{ "transparent", 0 },                .{ "reddish", null },
+        .{ "rgb(1,20 , 255)", 0xff0114ff },   .{ "RGB(1.4 1.5 300)", 0xff0102ff },
+        .{ "rgb(10%,-3%,200%)", 0xff1a00ff }, .{ "rgb(1,2,3,.5)", 0x80010203 },
+        .{ "rgba(1 2 3 / .5)", 0x80010203 },  .{ "rgb(1,2%,3)", null },
+        .{ "rgba(1,2,3,50%)", null },         .{ "rgb(1,2)", null },
+        .{ "rgb(1,2,3", null },               .{ "rgb (1,2,3)", null },
+        .{ "rgb(1,2,3) x", null },            .{ "hsl(120, 100%, 25%)", 0xff008000 },
+        .{ "hsl(-1turn 1 .5)", 0xffff0000 },  .{ "hsla(240deg 50% 75% / 0.2)", 0x339f9fdf },
+        .{ "hwb(60 20% 40%)", 0xff999933 },   .{ "hwb(300 80 80 / 1)", 0xff808080 },
+        .{ "hwb(1 2 3 4)", null },            .{ "", null },
+        .{ "url(#a)", null },
     }) |case| try expectColor(case[1], case[0]);
     try testing.expectEqual(ColorValue.current, color(" currentcolor ").?);
 }
@@ -888,12 +901,24 @@ test "paint is a color, a keyword or a reference with a fallback" {
 
 test "numbers, lengths, angles and lists of them" {
     for ([_]struct { []const u8, ?f64 }{
-        .{ " -.5 ", -0.5 },                        .{ "+1.", 1 },                                   .{ "1e-2", 0.01 },
-        .{ "1E+2", 100 },                          .{ "123456789.123456789", 123456789.123456789 }, .{ "0.1", 0.1 },
-        .{ "9007199254740993", 9007199254740992 }, .{ "1e999", null },                              .{ "1e", null },
-        .{ "1e+", null },                          .{ "", null },                                   .{ ".", null },
-        .{ "-", null },                            .{ "+-1", null },                                .{ "0x10", null },
-        .{ "1_0", null },                          .{ "nan", null },                                .{ "1em", null },
+        .{ " -.5 ", -0.5 },
+        .{ "+1.", 1 },
+        .{ "1e-2", 0.01 },
+        .{ "1E+2", 100 },
+        .{ "0.1", 0.1 },
+        .{ "123456789.123456789", 123456789.123456789 },
+        .{ "9007199254740993", 9007199254740992 },
+        .{ "1e999", null },
+        .{ "1e", null },
+        .{ "1e+", null },
+        .{ "", null },
+        .{ ".", null },
+        .{ "-", null },
+        .{ "+-1", null },
+        .{ "0x10", null },
+        .{ "1_0", null },
+        .{ "nan", null },
+        .{ "1em", null },
         .{ "1 2", null },
     }) |case| {
         errdefer std.debug.print("{s}\n", .{case[0]});
@@ -944,9 +969,20 @@ test "transforms apply from right to left" {
     try expectTransform(.{ 1, 0, 1, 1, 0, 0 }, "skewX(45)");
     try expectTransform(.{ 1, 1, 0, 1, 0, 0 }, "skewY(45)");
     for ([_][]const u8{
-        "scale()",     "scale(1 2 3)", "rotate(1 2)",           "matrix(1 2 3 4 5)",         "skewX(1 2)",
-        "scale(1",     "Scale(1)",     "scale(1),,",            "translate(1px)",            "none",
-        "scale(1,,2)", "scale(,1)",    "matrix(1 2 3 4 5 6 7)", "scale(1e300) scale(1e300)",
+        "scale()",
+        "scale(1 2 3)",
+        "rotate(1 2)",
+        "matrix(1 2 3 4 5)",
+        "matrix(1 2 3 4 5 6 7)",
+        "skewX(1 2)",
+        "scale(1",
+        "Scale(1)",
+        "scale(1),,",
+        "scale(1,,2)",
+        "scale(,1)",
+        "translate(1px)",
+        "none",
+        "scale(1e300) scale(1e300)",
     }) |bad| {
         errdefer std.debug.print("{s}\n", .{bad});
         try testing.expectEqual(null, transform(bad));
@@ -1032,7 +1068,7 @@ test "filter lists" {
         },
         .{
             "drop-shadow(red 1 2) drop-shadow(1 2 3 red) drop-shadow(currentColor 1 2 3)" ++
-                "drop-shadow(1 2)",
+                "drop-shadow(1 2 -3)",
             &.{
                 .{ .drop_shadow = .{
                     .color = red,
@@ -1072,7 +1108,6 @@ test "filter lists" {
         .{ "drop-shadow(4)", &.{}, false },
         .{ "drop-shadow(red, 1, 2)", &.{}, false },
         .{ "drop-shadow(1% 2 3)", &.{}, false },
-        .{ "drop-shadow(1 2 -3)", &.{}, false },
         .{ "drop-shadow(1 2 3 4)", &.{}, false },
         .{ "url()", &.{}, false },
         .{ "url", &.{}, false },
@@ -1084,4 +1119,43 @@ test "filter lists" {
             try testing.expectError(error.InvalidValue, it.next());
         }
     }
+}
+
+test "fuzz: values are finite and lists end" {
+    try testing.fuzz({}, struct {
+        fn run(_: void, smith: *testing.Smith) !void {
+            var buffer: [128]u8 = undefined;
+            const bytes = buffer[0..smith.slice(&buffer)];
+            _ = paint(bytes);
+            _ = color(bytes);
+            _ = href(bytes);
+            _ = url(bytes);
+            _ = aspectRatio(bytes);
+            _ = paintOrder(bytes);
+            if (opacity(bytes)) |n| try testing.expect(n >= 0 and n <= 1);
+            if (angle(bytes)) |n| try testing.expect(math.isFinite(n));
+            if (transformOrigin(bytes)) |origin| {
+                try testing.expect(math.isFinite(origin.x.number));
+                try testing.expect(math.isFinite(origin.y.number));
+            }
+            if (viewBox(bytes)) |box| try testing.expect(box.width > 0 and box.height > 0);
+            if (transform(bytes)) |t| {
+                try testing.expect(math.isFinite(t.a) and math.isFinite(t.f));
+            }
+            if (number(bytes)) |found| {
+                const text = mem.trim(u8, bytes, " \t\r\n");
+                try testing.expectEqual(try std.fmt.parseFloat(f64, text), found);
+            }
+            inline for (.{ Numbers, Lengths, Filters }) |Values| {
+                var it: Values = .init(bytes);
+                var count: usize = 0;
+                while (it.next() catch null) |_| count += 1;
+                try testing.expect(count <= bytes.len);
+            }
+        }
+    }.run, .{ .corpus = &.{
+        "rotate(-12.5e1 3,4)translate(1)",      "url('#a') hsl(1turn 5% 5% / .5)",
+        "drop-shadow(red 1px 2mm 3) sepia(5%)", "left 5%",
+        "xMidYMax slice",                       "stroke markers",
+    } });
 }

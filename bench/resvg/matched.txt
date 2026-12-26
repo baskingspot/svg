@@ -263,6 +263,7 @@ painting/fill/rgba-0-127-0-0.5.svg
 painting/fill/rgba-0-127-0-0.svg
 painting/fill/rgba-0-127-0-1.svg
 painting/fill/rgba-0-127-0-2.svg
+painting/fill/rgba-0-127-0-50percent.svg
 painting/fill/rgba-0-50percent-0-0.5.svg
 painting/fill/rgba-0percent-50percent-0percent-0.5.svg
 painting/fill/transparent.svg
