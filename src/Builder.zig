@@ -154,8 +154,7 @@ const Style = struct {
                     initial.stroke_width,
                 .@"stroke-linecap" => style.cap = std.meta.stringToEnum(raster.Cap, text) orelse
                     .butt,
-                .@"stroke-linejoin" => style.join = std.meta.stringToEnum(raster.Join, text) orelse
-                    .miter,
+                .@"stroke-linejoin" => style.join = joins.get(text) orelse .miter,
                 .@"stroke-miterlimit" => style.miter_limit = @max(
                     1,
                     value.number(text) orelse initial.miter_limit,
@@ -193,6 +192,10 @@ const Style = struct {
         return absolute(value.length(text) orelse return null, style.font_size);
     }
 };
+
+const joins: std.StaticStringMap(raster.Join) = .initComptime(.{
+    .{ "bevel", .bevel }, .{ "miter-clip", .miter_clip }, .{ "round", .round },
+});
 
 const black: value.Color = .{ .r = 0, .g = 0, .b = 0 };
 

@@ -185,7 +185,9 @@ document fails with `error.UnsupportedGzip`.
 Everything uses the caller's allocator. `parse` allocates in arenas and `render`
 frees in the opposite order, so a fixed buffer works for both. To reuse memory
 from one icon to the next, a caller passes an arena and resets it. An interface
-of our own for that would do no more.
+of our own for that would do no more. raster's `GrowingScratch` takes what each
+path needs and keeps it for the next one, so small icons stay cheap and images
+have no fixed limit.
 
 ## Limits
 
@@ -201,8 +203,9 @@ A definition that is kept for the next reference also keeps how deep it goes, si
 Selectors have a budget of their own, one unit per comparison and byte.
 
 `render` counts pixels, edges, and visits to nodes. Blended pixels count four
-times, and those from a tile 4 or 16 times, about as long as they take. Its
-default grows with the image, because so does the work of a normal file.
+times, and those from a tile 4 or 16 times, about as long as they take. An edge
+counts as 16 pixels for itself and for each row it crosses. The default grows
+with the image, because so does the work of a normal file.
 
 Layers inside each other add up, so 255 nested groups with an opacity could ask
 for 4 GiB. [`Memory`](../../src/Memory.zig) therefore bounds what `render` has
@@ -222,7 +225,9 @@ longer it takes: the cubic reads 16 pixels.
 A decoded image belongs to the document, so it counts here and not toward
 `memory_max`. Drawing it allocates only its mask.
 
-A path that breaks into too many dashes draws nothing, as in resvg.
+A path that breaks into too many dashes draws nothing, as in resvg. resvg stops
+at a million of them. We stop after about as much work, which can be fewer
+dashes where each crosses many rows.
 
 ## The icon renderer
 

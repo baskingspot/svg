@@ -6,6 +6,8 @@ const math = std.math;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
+const raster = @import("raster");
+
 const Builder = @import("Builder.zig");
 const Elements = @import("Elements.zig");
 const gzip = @import("gzip.zig");
@@ -154,7 +156,7 @@ pub const Target = struct {
 };
 
 /// The side of an image.
-pub const side_max = 2047;
+pub const side_max = raster.GrowingScratch.side_max;
 
 /// Replace the pixels with the document, as large as fits and in the middle. An
 /// error leaves them as they were. Threads may draw the same document at once.
@@ -163,6 +165,7 @@ pub fn render(self: *const Document, gpa: Allocator, target: Target) RenderError
     const height = target.height;
     if (width == 0 or height == 0 or width > side_max or height > side_max)
         return error.InvalidSize;
+    _ = math.mul(usize, width, height) catch return error.InvalidSize;
     const row_len = width * target.format.bytesPerPixel();
     const stride = target.stride orelse row_len;
     if (stride < row_len or target.pixels.len < row_len or
@@ -192,9 +195,9 @@ fn renderWithin(
         .bottom = @intCast(height),
     });
     defer canvas.deinit(gpa);
-    var renderer: Renderer = try .init(
+    var renderer: Renderer = .init(
         gpa,
-        target.work_max orelse (1 << 30) + 1024 * canvas.box.area(),
+        target.work_max orelse (1 << 30) + 1024 * @as(u64, canvas.box.area()),
         canvas.box,
     );
     defer renderer.deinit();

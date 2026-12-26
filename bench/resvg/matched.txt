@@ -907,12 +907,14 @@ painting/stroke-dasharray/em-units.svg
 painting/stroke-dasharray/even-count.svg
 painting/stroke-dasharray/mm-units.svg
 painting/stroke-dasharray/multiple-subpaths.svg
+painting/stroke-dasharray/n-0.svg
 painting/stroke-dasharray/negative-sum.svg
 painting/stroke-dasharray/negative-values.svg
 painting/stroke-dasharray/none.svg
 painting/stroke-dasharray/odd-count.svg
 painting/stroke-dasharray/on-a-circle.svg
 painting/stroke-dasharray/path-length-negative.svg
+painting/stroke-dasharray/path-length-on-rect.svg
 painting/stroke-dasharray/path-length-zero-with-leading-zero-dash.svg
 painting/stroke-dasharray/path-length-zero.svg
 painting/stroke-dasharray/path-length.svg
@@ -936,6 +938,7 @@ painting/stroke-linecap/zero-length-path-with-round.svg
 painting/stroke-linecap/zero-length-path-with-square.svg
 painting/stroke-linejoin/arcs.svg
 painting/stroke-linejoin/bevel.svg
+painting/stroke-linejoin/miter-clip.svg
 painting/stroke-linejoin/miter.svg
 painting/stroke-linejoin/round.svg
 painting/stroke-miterlimit/default.svg

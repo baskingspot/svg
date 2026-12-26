@@ -29,12 +29,12 @@ gpa: Allocator,
 work: u64,
 /// Filters see and draw nothing beyond it, however large their regions are.
 far: Rect,
-scratch: Scratch,
+scratch: raster.GrowingScratch,
 /// Of the path being drawn.
 commands: std.ArrayList(raster.Command) = .empty,
 levels: std.ArrayList(u8) = .empty,
 
-pub fn init(gpa: Allocator, work: u64, canvas: Rect) !Renderer {
+pub fn init(gpa: Allocator, work: u64, canvas: Rect) Renderer {
     // As far as resvg goes.
     const x: i32 = @intCast(2 * canvas.width());
     const y: i32 = @intCast(2 * canvas.height());
@@ -44,18 +44,22 @@ pub fn init(gpa: Allocator, work: u64, canvas: Rect) !Renderer {
         .right = canvas.right + x,
         .bottom = canvas.bottom + y,
     };
-    return .{ .gpa = gpa, .work = work, .far = far, .scratch = try .init(gpa) };
+    return .{ .gpa = gpa, .work = work, .far = far, .scratch = .init(gpa, .{}) };
 }
 
 pub fn deinit(self: *Renderer) void {
     self.levels.deinit(self.gpa);
     self.commands.deinit(self.gpa);
-    self.scratch.deinit(self.gpa);
+    self.scratch.deinit();
     self.* = undefined;
 }
 
 /// What going to another node costs at least.
 const step = 64;
+/// What the rasterizer counts as one takes as long as this many pixels.
+const edge = 16;
+/// What it may count for the dashes of one path.
+const dashes_max = 1 << 21;
 
 /// Where to draw, and how much of it shows.
 pub const Target = struct {
@@ -252,16 +256,16 @@ fn turned(
     back: Transform,
     box: Rect,
 ) Error!?Layer {
-    const edge = boxOf(layer.box);
-    const seen = box.meet(Rect.around(edge.map(turn)) orelse return null) orelse return null;
+    const sides = boxOf(layer.box);
+    const seen = box.meet(Rect.around(sides.map(turn)) orelse return null) orelse return null;
     const corners = [_]raster.Command{
-        .{ .move = .{ .x = @floatCast(edge.left), .y = @floatCast(edge.top) } },
-        .{ .line = .{ .x = @floatCast(edge.right), .y = @floatCast(edge.top) } },
-        .{ .line = .{ .x = @floatCast(edge.right), .y = @floatCast(edge.bottom) } },
-        .{ .line = .{ .x = @floatCast(edge.left), .y = @floatCast(edge.bottom) } },
+        .{ .move = .{ .x = @floatCast(sides.left), .y = @floatCast(sides.top) } },
+        .{ .line = .{ .x = @floatCast(sides.right), .y = @floatCast(sides.top) } },
+        .{ .line = .{ .x = @floatCast(sides.right), .y = @floatCast(sides.bottom) } },
+        .{ .line = .{ .x = @floatCast(sides.left), .y = @floatCast(sides.bottom) } },
         .close,
     };
-    const path: Tree.Path = .{ .commands = &corners, .hull = edge };
+    const path: Tree.Path = .{ .commands = &corners, .hull = sides };
     try self.spend(4 * @as(u64, seen.area()));
     const levels = try self.cover(&path, turn, .{ .fill = .nonzero }, seen) orelse return null;
     const result: Layer = try .init(self.gpa, seen);
@@ -600,20 +604,28 @@ fn cover(
         .height = box.height(),
         .stride = box.width(),
     };
+    const is_dashed = part == .stroke and part.stroke.dashes.len != 0;
+    const limits: raster.GrowingScratch.Limits = .{};
+    self.scratch.limits.work = @min(
+        if (is_dashed) dashes_max else limits.work,
+        self.work / edge,
+    );
     const result = switch (part) {
-        .fill => |rule| self.scratch.fill(self.commands.items, rule, mask),
-        .stroke => |s| self.scratch.stroke(self.commands.items, s.pen(own), mask),
+        .fill => |rule| raster.fill(&self.scratch, self.commands.items, rule, mask),
+        .stroke => |s| raster.stroke(&self.scratch, self.commands.items, s.pen(own), mask),
     };
     result catch |err| switch (err) {
         error.InvalidPath => return null,
         error.OutOfMemory => |e| return e,
         // As in resvg, one that falls into too many dashes draws nothing.
-        error.PathCapacity => if (part == .stroke and part.stroke.dashes.len != 0) {
+        error.PathCapacity => {
+            if (!is_dashed) return error.LimitExceeded;
+            try self.spend(edge * dashes_max);
             return null;
-        } else return error.LimitExceeded,
+        },
         error.InvalidMask => return error.LimitExceeded,
     };
-    try self.spend(self.scratch.cost());
+    try self.spend(edge * @as(u64, self.scratch.edge_count + self.scratch.travel));
     // Without smoothing a pixel is part of the shape or not.
     if (!path.smooth) for (levels) |*level| {
         level.* = if (level.* >= 128) 255 else 0;
@@ -658,43 +670,3 @@ fn at(t: Transform, p: raster.Point) raster.Point {
 fn spend(self: *Renderer, units: u64) error{LimitExceeded}!void {
     self.work = std.math.sub(u64, self.work, units) catch return error.LimitExceeded;
 }
-
-/// The rasterizer with its memory. raster's GrowingScratch takes this place.
-const Scratch = struct {
-    const Workspace = raster.Workspace(1 << 20, 65535, 2047);
-
-    workspace: *Workspace,
-
-    fn init(gpa: Allocator) !Scratch {
-        return .{ .workspace = try gpa.create(Workspace) };
-    }
-
-    fn deinit(self: *Scratch, gpa: Allocator) void {
-        gpa.destroy(self.workspace);
-        self.* = undefined;
-    }
-
-    const Failure = Allocator.Error || error{ InvalidPath, InvalidMask, PathCapacity };
-
-    fn fill(
-        self: *Scratch,
-        commands: []const raster.Command,
-        rule: raster.Rule,
-        mask: raster.Mask,
-    ) Failure!void {
-        try raster.fill(self.workspace, commands, rule, mask);
-    }
-
-    fn stroke(
-        self: *Scratch,
-        commands: []const raster.Command,
-        pen: raster.Pen,
-        mask: raster.Mask,
-    ) Failure!void {
-        try raster.stroke(self.workspace, commands, pen, mask);
-    }
-
-    fn cost(self: *const Scratch) u64 {
-        return self.workspace.edge_count + self.workspace.travel;
-    }
-};
