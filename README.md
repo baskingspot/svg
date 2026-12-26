@@ -19,11 +19,10 @@ This project is incubating. It is unstable and its API will change, so pin a com
 
 - `Document.parse` reads a file. You can then draw it many times, from several threads at once.
 - `Document.width` and `height` are the size that the file asks for, in pixels.
-- `Document.render` draws the file as large as fits, in the middle. `format` is straight or premultiplied RGBA or BGRA, or `.a8` for only alpha, such as for an icon you tint when you draw it.
+- `Document.render` draws the file as large as fits, in the middle. `format` is straight or premultiplied RGBA or BGRA, or `.a8` for only alpha, such as for an icon you tint when you draw it. It draws straight into your pixels, so an error can leave them half drawn.
 - `Document.unsupported` names what the file uses that was left out. Check it if half an image is worse than none.
 - `Options.loader` gets the files that a document links to. svg opens none itself.
 - `Options.fonts` chooses the fonts for text. svg does not look for any either, so without it all text is left out.
-- `Target.in_place` saves memory by drawing straight into your pixels. An error then leaves them half drawn.
 - `Options.limits`, `Target.work_max` and `Target.memory_max` bound what a file from a stranger can cost.
 
 It draws shapes, strokes, gradients, patterns, markers, `<use>`, nested files, clip paths, masks, blend modes, filters, images and text, also vertical and with emoji, with style sheets inside the file.

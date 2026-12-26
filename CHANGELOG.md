@@ -16,11 +16,11 @@ All notable changes to svg are recorded here. The format follows
 - `Document.parse` reads gzip-compressed files (`.svgz`) if you build with `.gzip = true`. Without it, they fail with `error.UnsupportedGzip`.
 - `Document` draws text, also in vertical lines and along paths, if you build with `.text = true` and pass `Options.fonts`, which chooses a font for each request. Color fonts work, with the tables COLR, SVG, sbix and CBDT.
 - `Limits.pixels` and `Limits.unpacked` bound what images and compressed files expand to.
-- `Document.Target.in_place` draws straight into your pixels, which saves four bytes for each. An error then leaves them half drawn.
 
 ### Changed
 
 - `Document.render` takes about half the time on large files, and `Document.parse` no longer decodes images. `render` decodes those that show, each time, and counts them toward `memory_max` and `work_max`.
+- `Document.render` draws straight into your pixels, which saves four bytes for each, except for `.a8` and rows with padding. An error leaves them undefined, so draw into a buffer of your own if you must keep the old image.
 
 ### Removed
 

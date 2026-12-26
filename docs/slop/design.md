@@ -195,9 +195,10 @@ document fails with `error.UnsupportedGzip`.
 
 ## Memory
 
-`render` draws on a canvas of its own and copies it at the end, so an error leaves
-the caller's pixels alone. That takes four bytes per pixel, most of the memory of
-a normal file. `Target.in_place` trades the promise for the memory.
+`render` draws straight into the caller's pixels and converts them at the end, as
+resvg does. An error leaves them undefined. A canvas of its own would keep the old
+image, but takes four bytes per pixel, most of the memory of a normal file, for an
+image that success replaces anyway. Only `.a8` and rows with padding take one.
 
 Shapes are rasterized and blended row by row, so their coverage takes one row of
 memory. Only clip paths and masks keep all of theirs.

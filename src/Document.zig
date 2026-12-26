@@ -162,18 +162,15 @@ pub const Target = struct {
     /// Bytes to have allocated at a time before it fails with error.LimitExceeded.
     /// By default, 1 GiB and 64 times what a layer as large as the image takes.
     memory_max: ?usize = null,
-    /// Draw straight into the pixels, which saves four bytes for each. An error
-    /// then leaves them half drawn. Without effect for `.a8` and if the stride
-    /// leaves room between rows.
-    in_place: bool = false,
 };
 
 /// The side of an image.
 pub const side_max = raster.GrowingScratch.side_max;
 
 /// Replace the pixels with the document, as large as fits and in the middle. An
-/// error leaves them as they were, unless they are drawn in place. Threads may
-/// draw the same document at once.
+/// error leaves them undefined, since it draws straight into them. It also reads
+/// them back, which is slow in memory mapped from a GPU. Threads may draw the same
+/// document at once.
 pub fn render(self: *const Document, gpa: Allocator, target: Target) RenderError!void {
     const width = target.width;
     const height = target.height;
@@ -208,7 +205,8 @@ fn renderWithin(
         .right = @intCast(width),
         .bottom = @intCast(height),
     };
-    const in_place = target.in_place and target.format != .a8 and stride == row_len;
+    // Only pixels of four bytes without gaps can be drawn on.
+    const in_place = target.format != .a8 and stride == row_len;
     var canvas: Layer = if (in_place)
         .{ .box = box, .pixels = @ptrCast(target.pixels[0 .. row_len * height]) }
     else
@@ -477,15 +475,15 @@ test "an image of another shape has the document in its middle, and rows keep th
     }));
 }
 
-test "drawing in place gives the same pixels for less memory" {
+test "rows without padding give the same pixels for less memory" {
     const gpa = testing.allocator;
     var document: Document = try .parse(gpa, everything, .{});
     defer document.deinit(gpa);
-    for (std.enums.values(Format)) |format| for ([_]usize{ 0, 3 }) |gap| {
+    for (std.enums.values(Format)) |format| {
         var pixels: [2][35 * 8]u8 = @splat(@splat(7));
         var most: [2]usize = undefined;
         const row_len = 8 * format.bytesPerPixel();
-        for (&pixels, &most, [_]bool{ false, true }) |*out, *bytes, in_place| {
+        for (&pixels, &most, [_]usize{ 0, 3 }) |*out, *bytes, gap| {
             // As little memory as it takes.
             bytes.* = 0;
             while (true) : (bytes.* += 64) if (document.render(gpa, .{
@@ -495,13 +493,17 @@ test "drawing in place gives the same pixels for less memory" {
                 .stride = row_len + gap,
                 .format = format,
                 .memory_max = bytes.*,
-                .in_place = in_place,
             })) |_| break else |err| try testing.expectEqual(error.LimitExceeded, err);
         }
-        try testing.expectEqualSlices(u8, &pixels[0], &pixels[1]);
-        const saved: usize = if (format == .a8 or gap != 0) 0 else 4 * 8 * 8;
-        try testing.expectEqual(saved, most[0] - most[1]);
-    };
+        for (0..8) |y| {
+            const tight = pixels[0][y * row_len ..][0..row_len];
+            const padded = pixels[1][y * (row_len + 3) ..][0 .. row_len + 3];
+            try testing.expectEqualSlices(u8, tight, padded[0..row_len]);
+            try testing.expectEqualSlices(u8, &.{ 7, 7, 7 }, padded[row_len..]);
+        }
+        const saved: usize = if (format == .a8) 0 else 4 * 8 * 8;
+        try testing.expectEqual(saved, most[1] - most[0]);
+    }
 }
 
 const everything = head ++
@@ -531,7 +533,7 @@ fn drawAll(gpa: Allocator, pixels: []u8) !void {
     try document.render(gpa, .{ .pixels = pixels, .width = 8, .height = 8 });
 }
 
-test "running out of memory leaks nothing and leaves the pixels alone" {
+test "running out of memory leaks nothing" {
     var pixels: [256]u8 = undefined;
     var allowed: usize = 0;
     while (true) : (allowed += 1) {
@@ -541,7 +543,6 @@ test "running out of memory leaks nothing and leaves the pixels alone" {
         @memset(&pixels, 7);
         if (drawAll(failing.allocator(), &pixels)) |_| break else |err| {
             try testing.expectEqual(error.OutOfMemory, err);
-            try testing.expect(std.mem.allEqual(u8, &pixels, 7));
         }
     }
     try testing.expect(!std.mem.allEqual(u8, &pixels, 7));
