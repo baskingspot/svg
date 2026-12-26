@@ -22,7 +22,15 @@ const nesting_max = 10;
 /// Declarations of a prefix that count at one place.
 const bindings_max = 256;
 
-pub const Namespace = enum { none, svg, xlink, xml, other };
+pub const Namespace = enum {
+    /// Nothing declares one. An empty declaration is .other, so that a rect in it is
+    /// not taken for one of a file that forgot its namespace.
+    none,
+    svg,
+    xlink,
+    xml,
+    other,
+};
 
 pub const Attribute = struct { namespace: Namespace, name: []const u8, value: []const u8 };
 
@@ -97,10 +105,12 @@ pub const Reader = struct {
             try self.notes();
             if (self.rest.len == 0 and self.seen_root) return null;
             if (self.seen_root) return error.InvalidXml;
-            return try self.tag();
+        } else {
+            const text = try self.characters();
+            if (text.len != 0) return .{ .text = text };
         }
-        const text = try self.characters();
-        return if (text.len != 0) .{ .text = text } else try self.tag();
+        const event = try self.tag();
+        return event;
     }
 
     fn close(self: *Reader) Event {
@@ -200,8 +210,7 @@ pub const Reader = struct {
             .{ "http://www.w3.org/1999/xlink", .xlink },
             .{ "http://www.w3.org/XML/1998/namespace", .xml },
         });
-        const namespace: Namespace = known.get(uri) orelse
-            if (uri.len == 0 and prefix.len == 0) .none else .other;
+        const namespace: Namespace = known.get(uri) orelse .other;
         if (mem.eql(u8, prefix, "xmlns") or mem.eql(u8, uri, "http://www.w3.org/2000/xmlns/") or
             mem.eql(u8, prefix, "xml") != (namespace == .xml)) return error.InvalidXml;
         for (self.bindings.items[outer..]) |binding| {
@@ -487,15 +496,16 @@ fn readName(rest: *[]const u8) Error!Name {
             continue;
         }
         const starts = i == local;
-        const len: usize = if (c < 0x80) 1 else std.unicode.utf8ByteSequenceLength(c) catch
-            unreachable; // validated at the start
-        const allowed = if (c < 0x80) switch (c) {
+        // The input is valid UTF-8, and parts of it are only cut at ASCII.
+        var chars: std.unicode.Utf8Iterator = .{ .bytes = bytes, .i = i };
+        const allowed = switch (c) {
             'a'...'z', 'A'...'Z', '_' => true,
             '0'...'9', '-', '.' => !starts,
+            0x80...0xff => inName(chars.nextCodepoint().?, starts),
             else => false,
-        } else inName(std.unicode.utf8Decode(bytes[i..][0..len]) catch unreachable, starts);
+        };
         if (!allowed) break;
-        i += len;
+        i = @max(chars.i, i + 1);
     }
     if (i == local) return error.InvalidXml;
     rest.* = bytes[i..];
@@ -652,9 +662,8 @@ test "prefixes stand for the namespace that the nearest declaration gives them" 
         "<s:svg l:href='#a' xml:space='preserve' href = '#b' " ++
         "xmlns:s='http://www.w3.org/2000/svg' xmlns:l='http://www.w3.org/1999/xlink'>" ++
         "<g/><g xmlns='o' xmlns:p='o' p:x='1'><s:rect/></g><s:rect/></s:svg >\n<?end?>");
-    // An empty name takes the default namespace away again.
     try expectEvents(
-        "<svg:a>\n<none:b>\n</>\n</>\n",
+        "<svg:a>\n<other:b>\n</>\n</>\n",
         "<a xmlns='http://www.w3.org/2000/svg'><b xmlns=''/></a>",
     );
 }
@@ -739,11 +748,12 @@ test "reject malformed documents including every truncated prefix" {
         "<a><!DOCTYPE a></a>",                               "<!DOCTYPE a [<!ENTITY b>]><a/>",
         "<!DOCTYPE a [%b;]><a/>",                            "<x:a/>",
         "<a x:b=''/>",                                       "<a xmlns:xml='x'/>",
-        "<a xmlns:xmlns='x'/>",                              "<a xmlns='http://www.w3.org/2000/xmlns/'/>",
-        "<a xmlns:x='x' xmlns:x='y'/>",                      "<a><b xmlns:x='x'/><x:b/></a>",
-        "<a xmlns='http://www.w3.org/XML/1998/namespace'/>",
+        "<a xmlns:xmlns='x'/>",                              "<a xmlns:x='x' xmlns:x='y'/>",
+        "<a><b xmlns:x='x'/><x:b/></a>",                     "<a xmlns:x='x'></a><x:b/>",
+        "<a xmlns='http://www.w3.org/2000/xmlns/'/>",
         "<a xmlns:x='http://www.w3.org/1999/xlink' xmlns:y='http://www.w3.org/1999/xlink' " ++
             "x:b='' y:b=''/>",
+        "<a xmlns='http://www.w3.org/XML/1998/namespace'/>",
     }) |bad| try expectFailure(error.InvalidXml, bad);
 }
 
@@ -773,4 +783,40 @@ test "limits stop entities that multiply or refer to themselves, and long lists"
     for (0..bindings_max + 1) |i| try out.print(arena.allocator(), " xmlns:a{d}='a'", .{i});
     try out.appendSlice(arena.allocator(), "/>");
     try expectFailure(error.LimitExceeded, out.items);
+}
+
+test "fuzz: events stay balanced and within the limits" {
+    try testing.fuzz({}, struct {
+        fn run(_: void, smith: *testing.Smith) !void {
+            var buffer: [512]u8 = undefined;
+            const bytes = buffer[0..smith.slice(&buffer)];
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            var reader = Reader.init(arena.allocator(), bytes, .{
+                .max_attributes = 4,
+                .max_expansion = 1024,
+            }) catch return;
+            var depth: usize = 0;
+            var elements: usize = 0;
+            var text: usize = 0;
+            while (reader.next() catch return) |event| switch (event) {
+                .start => |element| {
+                    depth += 1;
+                    elements += 1;
+                    try testing.expect(element.name.len != 0 and element.attributes.len <= 4);
+                },
+                .end => depth -= 1,
+                .text => |part| {
+                    text += part.len;
+                    try testing.expect(depth != 0 and part.len != 0);
+                },
+            };
+            try testing.expectEqual(0, depth);
+            try testing.expect(elements != 0);
+            try testing.expect(elements * 4 + text <= bytes.len + 1024);
+        }
+    }.run, .{ .corpus = &.{
+        "<!DOCTYPE a [<!ENTITY e '<b c=\"&#10;\">&f;</b>'><!ENTITY f 'x'>]><a>&e;&amp;</a>",
+        "<?xml version='1.0'?><s:a xmlns:s='http://www.w3.org/2000/svg'><![CDATA[x]]></s:a>",
+    } });
 }
