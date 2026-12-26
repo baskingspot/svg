@@ -24,7 +24,6 @@ height: f32,
 unsupported: Features,
 
 pub const Feature = enum {
-    filter,
     foreign_object,
     image,
     marker,
@@ -161,6 +160,7 @@ pub fn render(self: *const Document, gpa: Allocator, target: Target) RenderError
     var renderer: Renderer = try .init(
         gpa,
         target.work_max orelse (1 << 30) + 1024 * canvas.box.area(),
+        canvas.box,
     );
     defer renderer.deinit();
     try renderer.draw(&self.tree.root, self.fit(width, height), .{
@@ -296,6 +296,46 @@ test "blending reaches through plain groups and stops at those that are drawn on
     , 3, &.{ 0xff000000, 0xff7f0080, 0xff0000ff });
 }
 
+test "a filter works on a group as a whole, in its units, and before its clip path" {
+    // One unit is the width of the group, two pixels.
+    try expectPixels(
+        \\viewBox='0 0 4 1'><clipPath id='c'><path d='M0 0H3V1H0'/></clipPath>
+        \\<filter id='f' primitiveUnits='objectBoundingBox' width='3'><feOffset dx='1'/></filter>
+        \\<filter id='g' href='#f' x='0' width='1'/>
+        \\<g filter='url(#f)' clip-path='url(#c)'><rect width='1' height='1' fill='red'/>
+        \\<rect x='1' width='1' height='1' fill='blue'/></g>
+        \\<g filter='url(#g)'><path d='M0 0H4V1'/></g>
+    , 4, &.{ 0, 0, 0xffff0000, 0 });
+}
+
+test "effects follow the axes of a group that is turned" {
+    try expectPixels(
+        \\viewBox='0 0 2 2'><filter id='f' x='0' y='0' width='2' height='1'>
+        \\<feOffset dx='1' result='a'/><feFlood flood-color='blue' width='1'/>
+        \\<feMerge><feMergeNode/><feMergeNode in='a'/></feMerge></filter>
+        \\<rect transform='matrix(0 1 -1 0 2 0)' width='1' height='1' fill='red' filter='url(#f)'/>
+    , 2, &.{ 0, 0xff0000ff, 0, 0xffff0000 });
+}
+
+test "a filter shows other elements from the corner of its part, but itself only once" {
+    try expectPixels(
+        \\viewBox='0 0 4 1'><defs><rect id='a' width='1' height='1' fill='lime'/></defs>
+        \\<filter id='f' x='0' y='0' width='3'><feImage href='#a' x='2'/></filter>
+        \\<filter id='g' x='0'><feImage href='#b'/></filter>
+        \\<rect width='1' height='1' filter='url(#f)'/>
+        \\<rect id='b' x='3' width='1' height='1' fill='red' filter='url(#g)'/>
+    , 4, &.{ 0, 0, 0xff00ff00, 0xffff0000 });
+}
+
+test "filter functions apply in turn, and a filter that is missing hides its element" {
+    try expectPixels(
+        \\viewBox='0 0 4 1'><rect width='1' height='1' fill='red' filter='invert(1) opacity(.6)'/>
+        \\<rect x='1' width='1' height='1' filter='url(#none)'/>
+        \\<rect x='2' width='1' height='1' fill='red' filter='url(#none) invert(1)'/>
+        \\<rect x='3' width='1' height='1' fill='red' filter='invert(1) blur'/>
+    , 4, &.{ 0x9900ffff, 0, 0xff00ffff, 0xffff0000 });
+}
+
 test "an image of another shape has the document in its middle, and rows keep their padding" {
     const bytes = head ++ "viewBox='0 0 1 1'><rect width='1' height='1' fill='#102030'/></svg>";
     var document: Document = try .parse(testing.allocator, bytes, .{});
@@ -328,6 +368,10 @@ const everything = head ++
     \\<circle r='5' fill='red' mask='url(#n)'/></mask>
     \\<g clip-path='url(#c)' mask='url(#n)' style='mix-blend-mode:screen'><use href='#r'/></g>
     \\<use href='#r' fill='context-fill'/><svg x='1' width='5' height='5'><use href='#r'/></svg>
+    \\<filter id='f' x='-1'><feImage href='#r'/><feConvolveMatrix order='1' kernelMatrix='1'/>
+    \\<feMerge><feMergeNode/></feMerge><feComponentTransfer><feFuncR type='table'
+    \\tableValues='0 1'/></feComponentTransfer></filter>
+    \\<rect width='5' height='5' transform='rotate(9)' filter='url(#f) blur(1px)'/>
     \\<text>a</text></svg>
 ;
 
@@ -392,6 +436,23 @@ test "a small file cannot ask for endless work" {
         .height = 8,
         .work_max = 500,
     }));
+}
+
+test "however large a filter is, it cannot ask for endless work" {
+    const gpa = testing.allocator;
+    var document: Document = try .parse(gpa, head ++
+        \\viewBox='0 0 9 9'><filter id='f' x='-1e9' y='-1e9' width='2e9' height='2e9'
+        \\filterUnits='userSpaceOnUse'><feTurbulence baseFrequency='9' numOctaves='1e9'/>
+        \\<feMorphology radius='1e9'/><feGaussianBlur stdDeviation='1e9'/></filter>
+        \\<rect width='9' height='9' filter='url(#f)'/></svg>
+    , .{});
+    defer document.deinit(gpa);
+    var pixels: [324]u8 = undefined;
+    // The region ends at five times the image, so this is about 2,000 pixels.
+    var target: Target = .{ .pixels = &pixels, .width = 9, .height = 9, .work_max = 1_000_000 };
+    try document.render(gpa, target);
+    target.work_max = 100_000;
+    try testing.expectError(error.LimitExceeded, document.render(gpa, target));
 }
 
 test {

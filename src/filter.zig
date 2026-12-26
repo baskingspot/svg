@@ -98,6 +98,20 @@ pub const Effect = struct {
         /// Repeats the subregion of `in`.
         tile: struct { in: Input },
         turbulence: Turbulence,
+
+        /// The buffer is for the inputs that are not in a list already.
+        pub fn inputs(kind: *const Kind, buffer: *[2]Input) []const Input {
+            switch (kind.*) {
+                .merge => |*e| return e.in,
+                .flood, .image, .turbulence => return &.{},
+                inline else => |e| {
+                    buffer[0] = e.in;
+                    if (!@hasField(@TypeOf(e), "in2")) return buffer[0..1];
+                    if (@hasField(@TypeOf(e), "in2")) buffer[1] = e.in2;
+                    return buffer;
+                },
+            }
+        }
     };
 
     pub const Channel = enum { red, green, blue, alpha };
@@ -249,6 +263,7 @@ const Engine = struct {
         while (i > 0) {
             i -= 1;
             const effect = &self.effects[i];
+            if (self.states[i].uses == 0) continue;
             if (!finite(effect.kind)) return error.InvalidFilter;
             const cost: u64 = switch (effect.kind) {
                 .convolve_matrix => |e| cost: {
@@ -262,12 +277,11 @@ const Engine = struct {
                 else => 4,
             };
             var buffer: [2]Input = undefined;
-            for (inputs(&effect.kind, &buffer)) |input| {
+            for (effect.kind.inputs(&buffer)) |input| {
                 if (input != .effect) continue;
                 if (input.effect >= i) return error.InvalidFilter;
-                if (self.states[i].uses != 0) self.states[input.effect].uses += 1;
+                self.states[input.effect].uses += 1;
             }
-            if (self.states[i].uses == 0) continue;
             // Tables and random numbers to prepare.
             const setup: u64 = switch (effect.kind) {
                 .component_transfer => 1024,
@@ -278,19 +292,6 @@ const Engine = struct {
             if (work > work_max) return error.LimitExceeded;
         }
         return work;
-    }
-
-    fn inputs(kind: *const Effect.Kind, buffer: *[2]Input) []const Input {
-        switch (kind.*) {
-            .merge => |*e| return e.in,
-            .flood, .image, .turbulence => return &.{},
-            inline else => |e| {
-                buffer[0] = e.in;
-                if (!@hasField(@TypeOf(e), "in2")) return buffer[0..1];
-                if (@hasField(@TypeOf(e), "in2")) buffer[1] = e.in2;
-                return buffer;
-            },
-        }
     }
 
     fn draw(self: *Engine, effect: *const Effect) Error!Picture {

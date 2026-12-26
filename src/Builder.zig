@@ -10,12 +10,13 @@ const Allocator = mem.Allocator;
 
 const raster = @import("raster");
 
-const circles = @import("circles.zig");
+const mask_circles = @import("circles.zig");
 const Document = @import("Document.zig");
 const Elements = @import("Elements.zig");
 const Element = Elements.Element;
 const Key = Elements.Key;
 const blend = @import("filter/blend.zig");
+const FilterBuilder = @import("FilterBuilder.zig");
 const outline = @import("outline.zig");
 const path = @import("path.zig");
 const Shader = @import("Shader.zig");
@@ -51,7 +52,9 @@ masks: std.AutoHashMapUnmanaged(*Element, struct {
     mask: ?*const Tree.Mask,
 }) = .empty,
 /// Found with the first mask.
-closing: ?circles.Closing = null,
+closing: ?mask_circles.Closing = null,
+/// Elements whose own filter shows them again. They go without it.
+circles: std.AutoHashMapUnmanaged(*Element, void) = .empty,
 /// Room for the path being read.
 commands: std.ArrayList(raster.Command) = .empty,
 /// And for its dashes.
@@ -65,7 +68,7 @@ pub const Scope = struct {
     up: ?*const Scope,
     style: Style,
 
-    fn init(self: *const Builder, element: *Element, up: ?*const Scope) Scope {
+    pub fn init(self: *const Builder, element: *Element, up: ?*const Scope) Scope {
         return .{
             .element = element,
             .up = up,
@@ -74,7 +77,7 @@ pub const Scope = struct {
     }
 
     /// A property that is not inherited, except by asking for it.
-    fn get(scope: *const Scope, key: Key) ?[]const u8 {
+    pub fn get(scope: *const Scope, key: Key) ?[]const u8 {
         var it = scope;
         while (true) {
             const text = it.element.get(key) orelse return null;
@@ -174,7 +177,7 @@ const Style = struct {
         return style;
     }
 
-    fn length(style: *const Style, text: []const u8) ?value.Length {
+    pub fn length(style: *const Style, text: []const u8) ?value.Length {
         return absolute(value.length(text) orelse return null, style.font_size);
     }
 };
@@ -195,7 +198,7 @@ pub const State = struct {
     within: ?*const Definition = null,
 };
 
-const Definition = struct { element: *const Element, up: ?*const Definition };
+pub const Definition = struct { element: *const Element, up: ?*const Definition };
 
 /// The element around content that may take its paint.
 pub const Context = struct {
@@ -300,7 +303,7 @@ fn children(self: *Builder, scope: *const Scope, state: *const State, frame: *Fr
 }
 
 /// Add what an element draws to the group around it.
-fn add(
+pub fn add(
     self: *Builder,
     e: *Element,
     up: *const Scope,
@@ -343,12 +346,12 @@ fn add(
     try self.close(&frame, &scope, state, parent);
 }
 
-fn count(self: *Builder, nodes: usize) !void {
+pub fn count(self: *Builder, nodes: usize) !void {
     self.nodes += nodes;
     if (self.nodes > self.options.limits.nodes) return error.LimitExceeded;
 }
 
-fn enter(self: *Builder) !void {
+pub fn enter(self: *Builder) !void {
     if (self.depth == self.options.limits.depth) return error.LimitExceeded;
     self.depth += 1;
     self.deepest = @max(self.deepest, self.depth);
@@ -387,17 +390,16 @@ fn close(
         group.isolate = mem.eql(u8, scope.get(.isolation) orelse "", "isolate");
         if (scope.get(.@"mix-blend-mode")) |mode|
             group.blend_mode = std.meta.stringToEnum(blend.Mode, mode) orelse .normal;
-        if (scope.get(.filter)) |filter|
-            if (!mem.eql(u8, filter, "none")) self.unsupported.insert(.filter);
+        group.filter(try FilterBuilder.read(self, scope, state, group) orelse return);
     }
-    // One that is not there does nothing, but a broken one hides the element.
+    // A clip path that is not there does nothing, but a broken one hides the element.
     if (self.clipOf(scope, state)) |definition|
         group.clip = try self.clip(definition, state, group) orelse return;
     if (!state.clipping) if (try self.maskOf(scope, state)) |definition| {
         group.mask = try self.mask(definition, state, group) orelse return;
     };
     if (group.isPlain() and group.transform.isIdentity()) return parent.group.adopt(group);
-    if (group.first == null) return;
+    if (group.first == null and group.filters.len == 0) return;
     const node = try self.arena.create(Tree.Node);
     node.* = .{ .content = .{ .group = group.* } };
     parent.group.append(node);
@@ -466,7 +468,7 @@ fn maskOf(self: *Builder, scope: *const Scope, state: *const State) Error!?*Elem
     const definition = self.linked(scope.get(.mask)) orelse return null;
     // Elements outside of all definitions close no circle, even if a mask repeats them.
     if (state.within != null) {
-        if (self.closing == null) self.closing = try circles.find(self.scratch, self.elements);
+        if (self.closing == null) self.closing = try mask_circles.find(self.scratch, self.elements);
         if (self.closing.?.contains(scope.element)) return null;
     }
     var it = state.within;
@@ -545,7 +547,7 @@ fn mask(
 }
 
 /// A definition inherits from the elements around it, not from what refers to it.
-fn place(self: *Builder, e: *Element) Error!*const Scope {
+pub fn place(self: *Builder, e: *Element) Error!*const Scope {
     if (self.scopes.get(e)) |known| return known;
     // Go down again from the closest element that is known.
     var unknown: std.ArrayList(*Element) = .empty;
@@ -1062,14 +1064,14 @@ fn readGradient(
 }
 
 /// The attributes for the line of a gradient.
-const Line = struct {
+pub const Line = struct {
     builder: *Builder,
     chain: []const *Element,
     view: [2]f64,
     boxed: bool,
 
     /// The default is in percent.
-    fn at(line: Line, key: Key, default: ?f64) Error!?f64 {
+    pub fn at(line: Line, key: Key, default: ?f64) Error!?f64 {
         for (line.chain) |link| {
             const length = value.length(link.get(key) orelse continue) orelse continue;
             const font_size = switch (length.unit) {
@@ -1087,7 +1089,7 @@ const Line = struct {
 };
 
 /// An element and those that it takes missing attributes from, in order.
-fn templates(self: *Builder, start: *Element, buffer: *[64]*Element) Error![]const *Element {
+pub fn templates(self: *Builder, start: *Element, buffer: *[64]*Element) Error![]const *Element {
     var chain: std.ArrayList(*Element) = .initBuffer(buffer);
     var next: ?*Element = start;
     while (next) |e| {
@@ -1098,7 +1100,7 @@ fn templates(self: *Builder, start: *Element, buffer: *[64]*Element) Error![]con
     return chain.items;
 }
 
-fn attributeOf(
+pub fn attributeOf(
     chain: []const *Element,
     key: Key,
     comptime isValid: fn ([]const u8) bool,
@@ -1107,7 +1109,7 @@ fn attributeOf(
     return null;
 }
 
-fn isUnits(text: []const u8) bool {
+pub fn isUnits(text: []const u8) bool {
     return isOneOf(text, &.{ "userSpaceOnUse", "objectBoundingBox" });
 }
 
@@ -1230,7 +1232,7 @@ fn lengthOf(self: *const Builder, scope: *const Scope, key: Key, state: *const S
 }
 
 /// In user units, or percent as before.
-fn absolute(length: value.Length, font_size: f64) value.Length {
+pub fn absolute(length: value.Length, font_size: f64) value.Length {
     const n = length.number;
     return .{ .number = switch (length.unit) {
         .percent => return length,
@@ -1245,7 +1247,7 @@ fn absolute(length: value.Length, font_size: f64) value.Length {
     } };
 }
 
-fn resolve(length: value.Length, key: Key, view: [2]f64) f64 {
+pub fn resolve(length: value.Length, key: Key, view: [2]f64) f64 {
     if (length.unit != .percent) return length.number;
     const all = switch (key) {
         .cx, .fx, .rx, .width, .x, .x1, .x2 => view[0],
@@ -1283,7 +1285,7 @@ fn fontSize(text: []const u8, around: f64) f64 {
     };
 }
 
-fn opacity(text: []const u8) f32 {
+pub fn opacity(text: []const u8) f32 {
     return @floatCast(value.opacity(text) orelse 1);
 }
 

@@ -49,6 +49,15 @@ pub const Rect = struct {
         return if (both.left < both.right and both.top < both.bottom) both else null;
     }
 
+    pub fn join(a: Rect, b: Rect) Rect {
+        return .{
+            .left = @min(a.left, b.left),
+            .top = @min(a.top, b.top),
+            .right = @max(a.right, b.right),
+            .bottom = @max(a.bottom, b.bottom),
+        };
+    }
+
     /// All pixels that the box touches, up to an edge that is far outside any canvas.
     pub fn around(box: Box) ?Rect {
         const rect: Rect = .{
@@ -83,6 +92,30 @@ pub fn row(layer: *const Layer, y: i32, left: i32, width: usize) []Pixel {
     const start = @as(usize, @intCast(y - layer.box.top)) * layer.box.width() +
         @as(usize, @intCast(left - layer.box.left));
     return layer.pixels[start..][0..width];
+}
+
+/// The color between the centers of four pixels, whose own positions are whole
+/// numbers here. Outside of the layer it is that of the edge.
+pub fn at(layer: *const Layer, x: f64, y: f64) Pixel {
+    const box = layer.box;
+    const left = @floor(x);
+    const top = @floor(y);
+    const across: f32 = @floatCast(x - left);
+    const down: f32 = @floatCast(y - top);
+    var rows: [2]@Vector(4, f32) = undefined;
+    for (&rows, 0..) |*out, i| {
+        const below: i32 = @intCast(i);
+        const py = math.clamp(Rect.bounded(top) + below, box.top, box.bottom - 1);
+        var pair: [2]@Vector(4, f32) = undefined;
+        for (&pair, 0..) |*color, k| {
+            const after: i32 = @intCast(k);
+            const px = math.clamp(Rect.bounded(left) + after, box.left, box.right - 1);
+            color.* = @floatFromInt(@as(@Vector(4, u8), layer.row(py, px, 1)[0]));
+        }
+        out.* = pair[0] + (pair[1] - pair[0]) * @as(@Vector(4, f32), @splat(across));
+    }
+    const color = rows[0] + (rows[1] - rows[0]) * @as(@Vector(4, f32), @splat(down));
+    return @as(@Vector(4, u8), @intFromFloat(@round(color)));
 }
 
 /// How much shows of each pixel in a box, from 0 to 255.

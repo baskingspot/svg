@@ -10,3 +10,4 @@ All notable changes to svg are recorded here. The format follows
 - `render` and `mask`, moved from Framezero.
 - `Document`, which parses an SVG file as resvg does and draws it at any size, in five pixel formats, with your allocator. `Document.unsupported` lists what it left out.
 - `Document` draws `<mask>`, `mix-blend-mode` and `isolation`, so they no longer set `Document.unsupported`.
+- `Document` draws `<filter>` elements with all effects of the Filter Effects standard, and the CSS filter functions such as `blur()`. `feImage` shows elements, but no image files yet.

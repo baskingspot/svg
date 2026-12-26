@@ -271,3 +271,23 @@ pictures instead.
   region cuts it, and leave the cut part empty.
 - Count memory and work before drawing, and skip effects whose result nothing
   uses. A file can ask for any number of effects, octaves or kernel entries.
+
+[FilterBuilder.zig](../../src/FilterBuilder.zig) reads filters into the tree, and
+[effects.zig](../../src/effects.zig) scales them to pixels.
+
+- The tree keeps an effect as filter.zig has it, with lengths in user units, so
+  that there is one list of effects instead of three. Only `feImage` differs,
+  because its content is a group until the size is known.
+- Draw a filtered group upright at its final size, filter it, and only then turn,
+  skew or mirror it. Effects work along the group's own axes, and a blur or a
+  light has no other meaning. Sampling the result makes it a little softer, as in
+  resvg.
+- The layer holds the whole region of the filter, even outside the image, since
+  an offset or blur brings that in. It ends at twice the size of the image on
+  each side, as in resvg.
+- All layers and results of filters that exist at once share 1 GiB. A filter
+  inside a filter inside a filter needs all of theirs. Beyond that `render`
+  returns `error.LimitExceeded`. Only an image near 2,047 pixels with regions of
+  several times its size comes close.
+- An element whose filter shows it again through `feImage` goes without that
+  filter.

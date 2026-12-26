@@ -8,6 +8,7 @@ const math = std.math;
 
 const raster = @import("raster");
 
+const effects = @import("effects.zig");
 const blend = @import("filter/blend.zig");
 const outline = @import("outline.zig");
 const Gradient = @import("Shader.zig").Gradient;
@@ -35,6 +36,8 @@ pub const Group = struct {
     clip: ?*const Clip = null,
     mask: ?*const Mask = null,
     blend_mode: blend.Mode = .normal,
+    /// They apply in this order, before the clip path.
+    filters: []const effects.Filter = &.{},
     first: ?*Node = null,
     last: ?*Node = null,
     /// Around all that the children draw, in their units. Null if that is nothing.
@@ -61,7 +64,7 @@ pub const Group = struct {
     /// Whether the children can meet what is below one at a time.
     pub fn isPlain(group: *const Group) bool {
         return group.opacity == 1 and !group.isolate and group.clip == null and
-            group.mask == null and group.blend_mode == .normal;
+            group.mask == null and group.blend_mode == .normal and group.filters.len == 0;
     }
 
     /// Call when all children are there.
@@ -84,6 +87,14 @@ pub const Group = struct {
             .path => |*path| path.fill == null or path.stroke == null,
             .group => |*inner| inner.is_single,
         };
+    }
+
+    /// Call after close. A filter can also draw where the children do not.
+    pub fn filter(group: *Group, filters: []const effects.Filter) void {
+        if (filters.len == 0) return;
+        group.filters = filters;
+        group.ink = effects.around(filters);
+        group.is_single = false;
     }
 
     fn inkInParent(group: *const Group) ?Box {

@@ -7,6 +7,8 @@ const Allocator = std.mem.Allocator;
 
 const raster = @import("raster");
 
+const effects = @import("effects.zig");
+const filter = @import("filter.zig");
 const blend = @import("filter/blend.zig");
 const Layer = @import("Layer.zig");
 const Mask = Layer.Mask;
@@ -22,13 +24,26 @@ pub const Error = Allocator.Error || error{LimitExceeded};
 gpa: Allocator,
 /// What drawing may still cost, as about one unit per pixel and per edge.
 work: u64,
+/// Bytes that filters may still take at the same time.
+room: u64 = 1 << 30,
+/// Filters see and draw nothing beyond it, however large their regions are.
+far: Rect,
 scratch: Scratch,
 /// Of the path being drawn.
 commands: std.ArrayList(raster.Command) = .empty,
 levels: std.ArrayList(u8) = .empty,
 
-pub fn init(gpa: Allocator, work: u64) !Renderer {
-    return .{ .gpa = gpa, .work = work, .scratch = try .init(gpa) };
+pub fn init(gpa: Allocator, work: u64, canvas: Rect) !Renderer {
+    // As far as resvg goes.
+    const x: i32 = @intCast(2 * canvas.width());
+    const y: i32 = @intCast(2 * canvas.height());
+    const far: Rect = .{
+        .left = canvas.left - x,
+        .top = canvas.top - y,
+        .right = canvas.right + x,
+        .bottom = canvas.bottom + y,
+    };
+    return .{ .gpa = gpa, .work = work, .far = far, .scratch = try .init(gpa) };
 }
 
 pub fn deinit(self: *Renderer) void {
@@ -94,7 +109,7 @@ pub fn draw(
     // partly covered pixels cuts all children alike. Blending depends on what is below.
     const is_direct = group.blend_mode == .normal and !group.blends and
         (group.is_single or (group.opacity == 1 and !group.isolate and
-            (mask == null or mask.?.isCrisp())));
+            group.filters.len == 0 and (mask == null or mask.?.isCrisp())));
     if (mask) |*m| {
         if (inner.mask) |outer| m.intersect(outer);
         inner.mask = m;
@@ -102,8 +117,12 @@ pub fn draw(
     inner.opacity *= group.opacity;
     if (is_direct) return self.children(group, transform, inner);
 
-    var layer = try self.content(group, transform, inner.box);
+    var layer = if (group.filters.len == 0)
+        try self.content(group, transform, inner.box)
+    else
+        try self.filtered(group, transform, inner.box) orelse return;
     defer layer.deinit(self.gpa);
+    inner.box = inner.box.meet(layer.box) orelse return;
     // Blending takes longer than the rest.
     const cost: u64 = if (group.blend_mode == .normal) 1 else 4;
     try self.spend(cost * inner.box.area());
@@ -133,6 +152,151 @@ pub fn content(
     errdefer layer.deinit(self.gpa);
     try self.children(group, transform, .{ .layer = &layer, .box = box });
     return layer;
+}
+
+/// The same after the filters of the group. The layer can be larger or smaller
+/// than the box, and is null if nothing shows.
+fn filtered(
+    self: *Renderer,
+    group: *const Tree.Group,
+    transform: Transform,
+    box: Rect,
+) Error!?Layer {
+    // Effects work in the directions of the group's own axes. Draw it upright
+    // at its final size, and turn, skew or mirror the result.
+    const x = std.math.hypot(transform.a, transform.b);
+    const y = std.math.hypot(transform.c, transform.d);
+    if (!(x > 0 and y > 0)) return null;
+    const turn: Transform = .{
+        .a = transform.a / x,
+        .b = transform.b / x,
+        .c = transform.c / y,
+        .d = transform.d / y,
+    };
+    const trace = 1e-9;
+    if (turn.a > 0 and turn.d > 0 and @abs(turn.b) < trace and @abs(turn.c) < trace)
+        return self.upright(group, transform);
+    const back = turn.invert() orelse return null;
+    var own = back.multiply(transform);
+    own.b = 0;
+    own.c = 0;
+    const far = self.far;
+    defer self.far = far;
+    self.far = Rect.around(boxOf(far).map(back)) orelse return null;
+    const bytes = self.room;
+    defer self.room = bytes;
+    var layer = try self.upright(group, own) orelse return null;
+    defer layer.deinit(self.gpa);
+    return self.turned(&layer, turn, back, box);
+}
+
+/// For a transform that only moves and scales up or down.
+fn upright(self: *Renderer, group: *const Tree.Group, transform: Transform) Error!?Layer {
+    var region: ?Rect = null;
+    for (group.filters) |*f| if (f.pixels(transform)) |own| {
+        region = if (region) |known| known.join(own) else own;
+    };
+    const box = (region orelse return null).meet(self.far) orelse return null;
+    const bytes = self.room;
+    defer self.room = bytes;
+    try self.reserve(box);
+    var layer = try self.content(group, transform, box);
+    errdefer layer.deinit(self.gpa);
+    for (group.filters) |*f| try self.applyFilter(f, transform, &layer);
+    return layer;
+}
+
+fn applyFilter(
+    self: *Renderer,
+    source: *const effects.Filter,
+    transform: Transform,
+    layer: *const Layer,
+) Error!void {
+    try self.spend(step * @as(u64, source.effects.len));
+    const region = source.pixels(transform) orelse return @memset(layer.pixels, @splat(0));
+    const bytes = self.room;
+    defer self.room = bytes;
+    var pictures: std.ArrayList(Layer) = .empty;
+    defer {
+        for (pictures.items) |*picture| picture.deinit(self.gpa);
+        pictures.deinit(self.gpa);
+    }
+    const list = try self.gpa.alloc(filter.Effect, source.effects.len);
+    defer self.gpa.free(list);
+    for (list, source.effects) |*out, *effect| {
+        const own = effect.pixels(transform);
+        out.* = .{
+            .region = own,
+            .color_space = effect.color_space,
+            .kind = switch (effect.kind) {
+                .pixels => |kind| effects.scaled(kind, transform),
+                .picture => |group| picture: {
+                    const shown = (own orelse region).meet(layer.box) orelse
+                        break :picture .{ .merge = .{ .in = &.{} } };
+                    try self.reserve(shown);
+                    try pictures.ensureUnusedCapacity(self.gpa, 1);
+                    const corner: Transform = .{ .e = effect.region.left, .f = effect.region.top };
+                    const picture = try self.content(group, transform.multiply(corner), shown);
+                    pictures.appendAssumeCapacity(picture);
+                    break :picture .{ .image = picture };
+                },
+            },
+        };
+    }
+    const graph: filter.Graph = .{ .effects = list, .region = region, .bytes_max = self.room };
+    filter.apply(self.gpa, graph, layer.*, &self.work) catch |err| switch (err) {
+        // Numbers beyond all bounds.
+        error.InvalidFilter => @memset(layer.pixels, @splat(0)),
+        else => |e| return e,
+    };
+}
+
+/// Take a part of the canvas from a layer whose pixels lie elsewhere.
+fn turned(
+    self: *Renderer,
+    layer: *const Layer,
+    turn: Transform,
+    back: Transform,
+    box: Rect,
+) Error!?Layer {
+    const edge = boxOf(layer.box);
+    const seen = box.meet(Rect.around(edge.map(turn)) orelse return null) orelse return null;
+    const corners = [_]raster.Command{
+        .{ .move = .{ .x = @floatCast(edge.left), .y = @floatCast(edge.top) } },
+        .{ .line = .{ .x = @floatCast(edge.right), .y = @floatCast(edge.top) } },
+        .{ .line = .{ .x = @floatCast(edge.right), .y = @floatCast(edge.bottom) } },
+        .{ .line = .{ .x = @floatCast(edge.left), .y = @floatCast(edge.bottom) } },
+        .close,
+    };
+    const path: Tree.Path = .{ .commands = &corners, .hull = edge };
+    try self.spend(4 * @as(u64, seen.area()));
+    const levels = try self.cover(&path, turn, .{ .fill = .nonzero }, seen) orelse return null;
+    const result: Layer = try .init(self.gpa, seen);
+    const width = seen.width();
+    for (result.pixels, levels, 0..) |*pixel, level, i| {
+        if (level == 0) continue;
+        const x = @as(f64, @floatFromInt(seen.left)) + @as(f64, @floatFromInt(i % width)) + 0.5;
+        const y = @as(f64, @floatFromInt(seen.top)) + @as(f64, @floatFromInt(i / width)) + 0.5;
+        const color = layer.at(back.a * x + back.c * y - 0.5, back.b * x + back.d * y - 0.5);
+        for (pixel, color) |*channel, own|
+            channel.* = @intCast((@as(u32, own) * level + 127) / 255);
+    }
+    return result;
+}
+
+fn boxOf(rect: Rect) Tree.Box {
+    return .{
+        .left = @floatFromInt(rect.left),
+        .top = @floatFromInt(rect.top),
+        .right = @floatFromInt(rect.right),
+        .bottom = @floatFromInt(rect.bottom),
+    };
+}
+
+/// Until the caller puts back what there was before.
+fn reserve(self: *Renderer, box: Rect) error{LimitExceeded}!void {
+    const bytes = @as(u64, box.area()) * @sizeOf(Layer.Pixel);
+    self.room = std.math.sub(u64, self.room, bytes) catch return error.LimitExceeded;
 }
 
 fn children(
