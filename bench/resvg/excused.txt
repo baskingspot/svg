@@ -1,10 +1,30 @@
+filters/filter-functions/color-adjust-functions-0percent.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+filters/filter-functions/color-adjust-functions-100percent.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+filters/filter-functions/color-adjust-functions-2.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+filters/filter-functions/color-adjust-functions-200percent.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+filters/filter-functions/color-adjust-functions-50percent.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+filters/filter-functions/color-adjust-functions-default-value.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+filters/filter-functions/color-adjust-functions-negative.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
 painting/context/with-pattern-in-use.svg resvg's rounding puts some edges of the tiles a pixel off.
 painting/marker/orient=auto-on-M-C-C-5.svg resvg rounds edges to a quarter of a pixel between two close strokes, and ours are exact.
 painting/mix-blend-mode/saturation.svg resvg cuts negative channels off where the standard pulls the color toward its gray.
+painting/paint-order/on-tspan.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
 painting/stroke/control-points-clamping-1.svg resvg ignores a short curve handle, and raster follows it on purpose.
 painting/stroke/line-as-curve-2.svg resvg ignores a short curve handle, and raster follows it on purpose.
+painting/stroke/linear-gradient-on-text.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+painting/stroke/pattern-on-text.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+painting/stroke/radial-gradient-on-text.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+structure/a/on-tspan.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
 structure/svg/negative-size.svg resvg 0.51.0 refuses this size, and its own tests skip the file.
 structure/svg/no-size.svg The image is 500 pixels wide, but resvg 0.51.0 draws 300, and its own tests skip the file.
 structure/svg/not-UTF-8-encoding.svg resvg 0.51.0 refuses the encoding, and its own tests skip the file.
 structure/svg/preserveAspectRatio=none.svg resvg rounds edges to a quarter of a pixel here, and ours are exact.
 structure/svg/zero-size.svg resvg 0.51.0 refuses this size, and its own tests skip the file.
+text/font-size/mixed-values.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+text/font-size/named-value.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+text/font-variation-settings/explicit-overrides-auto.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+text/font-variation-settings/wght-100.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+text/text-decoration/tspan-decoration.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+text/text/complex-graphemes-and-coordinates-list.svg A position in the middle of a letter with its marks does nothing here, as the file asks, and resvg tears them apart.
+text/text/glyph-splitting.svg resvg shapes all text in the script of its first letter, so Devanagari after Latin does not join.
+text/tref/link-to-a-complex-text.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.

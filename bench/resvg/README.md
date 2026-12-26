@@ -22,6 +22,9 @@ the result of each, with the renderer's error or the number of pixels that diffe
 The renderer reads the files that a test links to, such as images, from the suite. It
 gets none from the network.
 
+Text uses the fonts that the suite has for it.
+[`FontDirectory.zig`](FontDirectory.zig) chooses them as resvg does.
+
 The first run downloads the suite. It is pinned in [`build.zig.zon`](build.zig.zon),
 in a package of its own, so neither users of svg nor its unit tests fetch it. No
 resvg binary is needed.
@@ -37,6 +40,10 @@ outside are wrong.
 An edge may be anywhere within a pixel then, even if it is not smoothed at all.
 So more than 100 pixels that differ from their counterpart by more than 96 are
 wrong too.
+
+resvg counts a quarter of a pixel at a time along edges. On the straight stems of
+small letters that alone can be 32 of 255 off, and enough of them make a file
+wrong. Such files are excused, so look at them after a change to text.
 
 resvg's 0.51.0 binary passes for all files but the excused ones and
 `text/font/simple-case.svg`. A color that is off by 24 or less passes, as does a

@@ -6,6 +6,8 @@ const Allocator = std.mem.Allocator;
 
 const Document = @import("svg").Document;
 
+const FontDirectory = @import("FontDirectory.zig");
+
 /// The files that a document links to.
 const Neighbors = struct {
     io: Io,
@@ -25,13 +27,22 @@ const Neighbors = struct {
     }
 };
 
+/// Take fonts from the directory next to the suite's root, which is above the file's.
+fn fontPath(gpa: Allocator, path: []const u8) ![]const u8 {
+    const end = std.mem.findLast(u8, path, "tests/tests/") orelse return error.NoFonts;
+    return std.mem.concat(gpa, u8, &.{ path[0..end], "tests/fonts" });
+}
+
 /// Return tightly packed premultiplied BGRA8. An error counts as refused.
 pub fn draw(gpa: Allocator, io: Io, path: []const u8, width: usize, height: usize) ![]const u8 {
     const bytes = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited);
     var neighbors: Neighbors = .{ .io = io, .path = path };
+    var directory: FontDirectory = .{ .io = io, .path = try fontPath(gpa, path) };
     var document: Document = try .parse(gpa, bytes, .{
         .loader = .{ .context = &neighbors, .load = Neighbors.load },
+        .fonts = directory.fonts(),
     });
+    if (directory.failure) |err| return err;
     defer document.deinit(gpa);
     if (document.unsupported.count() != 0) return error.Unsupported;
     const pixels = try gpa.alloc(u8, width * height * 4);

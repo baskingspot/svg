@@ -7,12 +7,14 @@ pub fn build(b: *std.Build) void {
     // Safety checks turn undefined behavior into a crash that the score reports.
     const optimize: std.lang.Optimize = .safe;
     const options = .{ .target = target, .optimize = optimize };
-    const svg = b.dependency("svg", .{
+    const package = b.dependency("svg", .{
         .target = target,
         .optimize = optimize,
         .image = true,
         .gzip = true,
-    }).module("svg");
+        .text = true,
+    });
+    const svg = package.module("svg");
     const exe = b.addExecutable(.{
         .name = "score",
         .root_module = b.createModule(.{
@@ -21,6 +23,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "svg", .module = svg },
+                .{ .name = "font", .module = svg.import_table.get("font") orelse return },
                 .{ .name = "image", .module = b.dependency("image", options).module("image") },
             },
         }),
