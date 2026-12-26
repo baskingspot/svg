@@ -1,4 +1,9 @@
-# Adwaita alpha comparison
+# Comparisons
+
+[`resvg/`](resvg/README.md) scores the renderer on resvg's test suite, with
+`just score`. The rest of this page compares icons.
+
+## Adwaita alpha comparison
 
 Run from the repository root with Zig, Python 3, ImageMagick 7 (`magick`),
 and the [resvg 0.51.0 CLI](https://github.com/linebender/resvg/releases/tag/v0.51.0)

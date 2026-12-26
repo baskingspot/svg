@@ -15,6 +15,13 @@ test:
 campaign *ARGS:
     zig build campaign -Doptimize=safe {{ ARGS }}
 
+# Packages go to the root, because ziglint checks everything below bench.
+[doc("Compare with resvg on its own test suite. Pass --add to list new matches, or the start of a path")]
+[group("test")]
+[working-directory("bench/resvg")]
+score *ARGS:
+    ZIG_LOCAL_PKG_DIR="{{ justfile_directory() }}/zig-pkg" zig build -- {{ ARGS }}
+
 [doc("Lint Zig, Nix, Markdown, the workflows, and this justfile: ziglint (rules and fmt), nix fmt, oxfmt, actionlint, zizmor, and just --fmt")]
 [group("lint")]
 lint:

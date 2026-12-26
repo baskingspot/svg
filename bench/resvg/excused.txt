@@ -1,0 +1,4 @@
+structure/svg/negative-size.svg resvg 0.51.0 refuses this size, and its own tests skip the file.
+structure/svg/no-size.svg The image is 500 pixels wide, but resvg 0.51.0 draws 300, and its own tests skip the file.
+structure/svg/not-UTF-8-encoding.svg resvg 0.51.0 refuses the encoding, and its own tests skip the file.
+structure/svg/zero-size.svg resvg 0.51.0 refuses this size, and its own tests skip the file.
