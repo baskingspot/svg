@@ -50,13 +50,13 @@
         },
         // For the option `text`. Both have one version of baskingspot/text.
         .text = .{
-            .url = "git+https://github.com/baskingspot/text#28ec49b8c29ef6860b996b8fa1a4099632d1153e",
-            .hash = "text-0.0.0-Aw0luemuEwB6B1BdbK6VdeX9fVNTufkpQQlnybXxEXip",
+            .url = "git+https://github.com/baskingspot/text#723b0b625941a38be2be1af7a633c9f3c41e8b15",
+            .hash = "text-0.0.0-Aw0ludUBFADVO36zNZ6eHyF_Uijf0XZOr0PQXdQGaEc2",
             .lazy = true,
         },
         .font = .{
-            .url = "git+https://github.com/baskingspot/font#7c7f5d1d04397faa89f06da31098e5466f8850db",
-            .hash = "font-0.0.0-oiPwjkX2CgCGZ_SgM9hovuCItud_YsozbHK_0dmYcvnq",
+            .url = "git+https://github.com/baskingspot/font#c767489d307014ea94324daa4794eb264032263a",
+            .hash = "font-0.0.0-oiPwjkX2CgAScllpZjV-PGF5EN2f4Y0TkMXU-kOO0KqF",
             .lazy = true,
         },
     },

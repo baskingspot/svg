@@ -44,6 +44,9 @@ builder: *Builder,
 state: *const State,
 /// How many times larger the area of the text is on the canvas.
 scale: f64,
+/// Lines go down. As in resvg, they are laid out from left to right, with the
+/// middle of the letters at zero, and then turned.
+is_vertical: bool,
 nodes: std.ArrayList(Node) = .empty,
 ranges: std.ArrayList(Range) = .empty,
 /// Of all characters, even those that do not show.
@@ -122,13 +125,13 @@ const Drawing = struct {
 };
 
 pub fn add(builder: *Builder, scope: *const Scope, state: *const State, frame: *Frame) Error!void {
-    if (builder.options.fonts == null or scope.style.font.vertical)
-        return builder.unsupported.insert(.text);
+    if (builder.options.fonts == null) return builder.unsupported.insert(.text);
     const t = frame.transform;
     var self: TextBuilder = .{
         .builder = builder,
         .state = state,
         .scale = math.hypot(t.a, t.b) * math.hypot(t.c, t.d),
+        .is_vertical = scope.style.font.vertical,
     };
     var around: Around = .{ .scope = scope, .preserve = false, .lines = @splat(null) };
     // A line of any element around goes on through the text, with the text's paint.
@@ -424,16 +427,36 @@ const Glyphs = struct {
     scale: f64,
     width: f64,
     advance: f64,
+    is_upright: bool,
     /// What textLength adds after it.
     gap: f64 = 0,
     /// From its own units, which are user units at the origin, to where it goes.
     transform: Transform = .{},
+    /// Turns the glyphs of upright letters back.
+    upright: Transform = .{},
+    /// Of its box, above the origin.
+    ascent: f64,
+    descent: f64,
     /// Whether a line next to the text cannot go on from the cluster before it.
     is_apart: bool = false,
     visible: bool = true,
 
     fn before(_: void, a: *Glyphs, b: *Glyphs) bool {
         return a.rank < b.rank;
+    }
+
+    /// Put the middle of the letter on a vertical line.
+    fn center(self: *Glyphs) void {
+        const middle = (self.ascent + self.descent) / 2;
+        if (!self.is_upright) {
+            self.transform.f = middle;
+            return;
+        }
+        const half = self.width / 2;
+        self.upright = (Transform{ .a = 0, .b = -1, .c = 1, .d = 0, .e = half })
+            .multiply(.{ .e = -half, .f = middle });
+        self.ascent = half;
+        self.descent = -half;
     }
 };
 
@@ -452,6 +475,7 @@ fn layOut(self: *TextBuilder, chunk: *const Chunk, pen: *[2]f64) Error!void {
     for (visual, clusters) |*v, *cluster| v.* = cluster;
     mem.sort(*Glyphs, visual, {}, Glyphs.before);
 
+    if (self.is_vertical) for (clusters) |*cluster| cluster.center();
     self.spread(spans, clusters, visual[visual.len - 1]);
     self.fitLengths(chunk, spans, clusters);
     const shifts = try scratch.alloc([2]f64, clusters.len);
@@ -459,27 +483,30 @@ fn layOut(self: *TextBuilder, chunk: *const Chunk, pen: *[2]f64) Error!void {
     for (shifts, clusters) |*own, *cluster| {
         const place = self.places[cluster.first];
         shift = .{ shift[0] + place.dx, shift[1] + place.dy };
-        own.* = shift;
+        own.* = if (self.is_vertical and chunk.rail == null) .{ shift[1], -shift[0] } else shift;
     }
     const raised = try scratch.alloc(f64, spans.len);
     for (raised, spans, typefaces) |*own, *span, typeface|
-        own.* = if (typeface) |t| baseline(span.around.scope, t) else 0;
+        own.* = if (typeface) |t| self.baseline(span.around.scope, t) else 0;
     const end = if (chunk.rail) |rail|
         self.follow(chunk, rail, clusters, visual, shifts, raised)
     else
         self.arrange(chunk, clusters, visual, shifts);
-    pen.* = .{ origin[0] + end[0], origin[1] + end[1] };
+    var line: Transform = .{ .e = origin[0], .f = origin[1] };
+    if (self.is_vertical and chunk.rail == null)
+        line = line.multiply(.{ .a = 0, .b = 1, .c = -1, .d = 0 });
+    const after = line.multiply(.{ .e = end[0], .f = end[1] });
+    pen.* = .{ after.e, after.f };
 
     // The box comes from the font's metrics, whatever the glyphs look like.
     var around: ?Box = null;
     for (clusters) |*cluster| {
         if (!cluster.visible) continue;
-        const metrics = &cluster.typeface.metrics;
         const own = (Box{
             .left = 0,
-            .top = -metrics.ascent * cluster.scale,
+            .top = -cluster.ascent,
             .right = if (cluster.advance > 0) cluster.advance else 1,
-            .bottom = -metrics.descent * cluster.scale,
+            .bottom = -cluster.descent,
         }).map(cluster.transform);
         around = if (around) |box| box.join(own) else own;
     }
@@ -493,10 +520,7 @@ fn layOut(self: *TextBuilder, chunk: *const Chunk, pen: *[2]f64) Error!void {
         while (next_line < lines.len and lines[next_line].span == i) next_line += 1;
         const face = typeface orelse continue;
         // Text on a path is raised across the path instead.
-        const to: Transform = .{
-            .e = origin[0],
-            .f = origin[1] + if (chunk.rail == null) rise else 0,
-        };
+        const to = line.multiply(.{ .f = if (chunk.rail == null) rise else 0 });
         if (around) |box| self.join(box.map(to));
         const own_lines = lines[first_line..next_line];
         const size = span.around.scope.style.font_size / face.em;
@@ -523,7 +547,7 @@ fn shape(
     const scratch = builder.scratch;
     const scalars = self.scalars.items[chunk.first..chunk.end];
     const bytes = self.bytes.items[chunk.bytes[0]..chunk.bytes[1]];
-    var paragraph: Paragraph = try .init(builder, bytes, scalars);
+    var paragraph: Paragraph = try .init(builder, bytes, scalars, self.is_vertical);
 
     var result: std.ArrayList(Glyphs) = .empty;
     var parts: std.ArrayList(struct { cluster: *const Paragraph.Cluster, span: u32 }) = .empty;
@@ -565,6 +589,9 @@ fn shape(
             .scale = scale,
             .width = cluster.width * scale,
             .advance = cluster.advance * scale,
+            .is_upright = cluster.is_upright,
+            .ascent = cluster.typeface.metrics.ascent * scale,
+            .descent = cluster.typeface.metrics.descent * scale,
         });
     }
     return result.items;
@@ -765,7 +792,8 @@ fn follow(
 ) [2]f64 {
     var length: f64 = 0;
     for (clusters) |*cluster| length += cluster.advance;
-    var distance = (chunk.x orelse 0) + rail.start + anchored(chunk.anchor, length);
+    const from = if (self.is_vertical) chunk.y else chunk.x;
+    var distance = (from orelse 0) + rail.start + anchored(chunk.anchor, length);
     var end: [2]f64 = .{ 0, 0 };
     const tolerance = 0.5 / @max(1, @sqrt(self.scale));
     for (visual) |cluster| {
@@ -796,7 +824,7 @@ fn turn(angle: f64) Transform {
 
 /// How far down the baseline properties move a span. The numbers for the
 /// baselines are Chrome's, as in resvg.
-fn baseline(scope: *const Scope, typeface: *const Typeface) f64 {
+fn baseline(self: *const TextBuilder, scope: *const Scope, typeface: *const Typeface) f64 {
     const metrics = &typeface.metrics;
     const size = scope.style.font_size;
     const em = size / typeface.em;
@@ -817,6 +845,8 @@ fn baseline(scope: *const Scope, typeface: *const Typeface) f64 {
             result -= metrics.superscript * em;
         }
     }
+    // As in resvg, a vertical line has one baseline, in the middle.
+    if (self.is_vertical) return result;
     const alignment = scope.get(.@"alignment-baseline") orelse
         if (scope.up) |up| up.get(.@"alignment-baseline") orelse "" else "";
     const own: FontStyle.Baseline = if (alignment.len == 0 or
@@ -880,7 +910,11 @@ fn draw(
 ) Error!void {
     const scope = span.around.lines[@backingInt(kind)] orelse return;
     const metrics = &typeface.metrics;
-    const middle = -em * switch (kind) {
+    const middle = -em * if (self.is_vertical) switch (kind) {
+        .underline => (metrics.descent - metrics.ascent) / 2,
+        .overline => (metrics.ascent - metrics.descent) / 2,
+        .@"line-through" => 0,
+    } else switch (kind) {
         .underline => metrics.underline,
         .overline => metrics.ascent,
         .@"line-through" => metrics.strikeout,
@@ -918,7 +952,7 @@ fn outlines(
     commands.clearRetainingCapacity();
     for (clusters) |*cluster| {
         if (!cluster.visible) continue;
-        const own = to.multiply(cluster.transform)
+        const own = to.multiply(cluster.transform).multiply(cluster.upright)
             .multiply(.{ .a = cluster.scale, .d = -cluster.scale });
         for (cluster.glyphs) |glyph| {
             const shapes = switch (try cluster.typeface.glyph(builder, glyph.id)) {

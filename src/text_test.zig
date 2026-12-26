@@ -13,6 +13,9 @@ const Fonts = Document.Fonts;
 /// half and `א` its left half.
 const blocks: Fonts.Face = .{ .bytes = @embedFile("fonts/blocks.ttf") };
 /// Here `a` is a quarter of the square, and only this one has `z`, a full square.
+/// For vertical text it has `メ`, the lower half, `「`, the left half, `、`, the
+/// lower left quarter with a vertical form in the upper right, and U+3099, a mark
+/// in the upper left.
 const other: Fonts.Face = .{ .bytes = @embedFile("fonts/other.ttf") };
 
 /// Here `c`, `d` and `e` have colors of their own.
@@ -169,16 +172,31 @@ test "glyphs with colors ignore the fill, and one of many in a document is alone
     , 6, &.{ red, red, 0, 0, red, blue, red, red, blue, blue, blue, blue });
 }
 
-test "text that we cannot draw is reported" {
-    var library: Library = .{};
+test "vertical text turns what has no upright form" {
+    var library: Library = .{ .first = other };
     defer library.arena.deinit();
+    // The font moves the mark with `vert`, but it must stay on its letter.
+    try expectPixels(&library,
+        \\viewBox='0 0 2 8' font-size='2' writing-mode='tb'><text x='1'>メ゙、「a</text>
+    , 2, &.{
+        black, 0,     black, black, 0,     black, 0, 0,
+        black, black, 0,     0,     black, 0,     0, 0,
+    });
+    // After a shift to the right the text goes on there.
+    try expectPixels(&library,
+        \\viewBox='0 0 4 4' font-size='2' writing-mode='tb'>
+        \\<text x='1' dx='2'>メ<tspan y='2' fill='red'>メ</tspan></text>
+    , 4, &.{
+        0, 0, 0, 0, 0, 0, black, black,
+        0, 0, 0, 0, 0, 0, red,   red,
+    });
+}
+
+test "text without fonts is reported" {
     const text = head ++ "viewBox='0 0 1 1'><text>a</text></svg>";
-    const vertical = head ++ "viewBox='0 0 1 1' writing-mode='tb'><text>a</text></svg>";
-    for ([_][]const u8{ text, vertical }, [_]?Fonts{ null, library.fonts() }) |bytes, fonts| {
-        var document: Document = try .parse(testing.allocator, bytes, .{ .fonts = fonts });
-        defer document.deinit(testing.allocator);
-        try testing.expectEqualDeep(Document.Features.initOne(.text), document.unsupported);
-    }
+    var document: Document = try .parse(testing.allocator, text, .{});
+    defer document.deinit(testing.allocator);
+    try testing.expectEqualDeep(Document.Features.initOne(.text), document.unsupported);
 }
 
 const everything = head ++
@@ -189,6 +207,8 @@ const everything = head ++
     \\<tspan dx='1 1' rotate='9' font-family="'x', serif">zbא<tspan baseline-shift='sub'>b</tspan>
     \\</tspan><textPath href='#p' startOffset='1'>aאz</textPath></text>
     \\<text y='6' font-family='y'>cde</text>
+    \\<text x='8' writing-mode='tb' text-decoration='underline'>メ、「a<textPath href='#p'>メa
+    \\</textPath></text>
     \\<text y='9' clip-path='url(#c)' textLength='9' letter-spacing='1'><tref href='#t'/></text>
     \\</svg>
 ;

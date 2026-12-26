@@ -252,7 +252,22 @@ nothing, and modes such as `src_in` blend normally. Emoji are shaped apart from
 the text around them, since a font for Arabic rarely has any and a font for emoji
 has no Arabic.
 
-Vertical text sets `unsupported`, until the font package can shape it.
+Vertical text (`writing-mode`) is laid out from left to right and then turned by
+90 degrees, as in resvg, which turns each upright letter back. So lists, anchors,
+lines and paths need little code of their own. What stands upright comes from
+Unicode's Vertical_Orientation, for a letter with its marks. A run ends where that
+changes, and upright runs are shaped with the font's `vert` forms. Brackets and
+dashes without such a form lie on their side.
+
+The font package has no vertical shaping, and here it would add little: vertical
+metrics move a column by a few hundredths of an em. Upright runs are shaped a
+second time without `vert`. That tells which letters have no form of their own,
+and where marks go, because Noto Sans CJK moves them with `vert` by a whole em, as
+only lines that really go down need it.
+
+Two things differ from resvg. It puts small kana on their side, and the comma and
+full stop in the wrong corner. And after `dx` moves a vertical line to the right,
+resvg starts the next one as far to the left.
 
 ## Limits
 

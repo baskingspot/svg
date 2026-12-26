@@ -8,6 +8,7 @@ const mem = std.mem;
 const font = @import("font");
 const bidi = @import("text").bidi;
 const segment = @import("text").segment;
+const unicode = @import("text").unicode;
 
 const Builder = @import("Builder.zig");
 const Error = Builder.Error;
@@ -24,7 +25,7 @@ scalars: []const u21,
 offsets: []const u32,
 /// Where each character is from left to right.
 ranks: []const u32,
-/// In one script and direction each.
+/// In one script and direction each, and all upright or none.
 runs: []const Run,
 glyphs: std.ArrayList(Glyph) = .empty,
 known: std.ArrayList(struct { font: Font, clusters: []const Cluster }) = .empty,
@@ -37,6 +38,8 @@ const Run = struct {
     is_rtl: bool,
     script: font.Shaper.Script,
     complex: bool,
+    /// In vertical text, and shaped with the forms that the font has for it.
+    is_upright: bool,
 };
 
 /// What text is shaped with.
@@ -67,6 +70,8 @@ pub const Cluster = struct {
     /// Of its widest glyph and of all, in units of the font.
     width: f64,
     advance: f64,
+    /// Vertical text turns the others by 90 degrees.
+    is_upright: bool = false,
     state: enum {
         found,
         /// The font has no glyph for some character.
@@ -77,7 +82,12 @@ pub const Cluster = struct {
 };
 
 /// The characters must be valid UTF-8, and at least one.
-pub fn init(builder: *Builder, bytes: []const u8, scalars: []const u21) Error!Paragraph {
+pub fn init(
+    builder: *Builder,
+    bytes: []const u8,
+    scalars: []const u21,
+    is_vertical: bool,
+) Error!Paragraph {
     const scratch = builder.scratch;
     const len = scalars.len;
     const offsets = try scratch.alloc(u32, len + 1);
@@ -109,10 +119,17 @@ pub fn init(builder: *Builder, bytes: []const u8, scalars: []const u21) Error!Pa
                 // Fonts for a script rarely have emoji, and those for emoji no script.
                 const start = at;
                 const is_emoji = @min(end, emojiEnd(bytes, scalars, offsets, at)) != at;
+                var is_upright = false;
                 while (offsets[at] - offsets[first] < found.end) {
                     const next = @min(end, emojiEnd(bytes, scalars, offsets, at));
                     if ((next != at) != is_emoji) break;
-                    at = if (is_emoji) next else at + 1;
+                    const after = if (is_vertical)
+                        @min(end, clusterEnd(bytes, offsets, at))
+                    else if (is_emoji) next else at + 1;
+                    const own = is_vertical and isUpright(scalars[at..after]);
+                    if (at != start and own != is_upright) break;
+                    is_upright = own;
+                    at = after;
                 }
                 try runs.append(scratch, .{
                     .first = start,
@@ -121,6 +138,7 @@ pub fn init(builder: *Builder, bytes: []const u8, scalars: []const u21) Error!Pa
                     .is_rtl = levels[first] % 2 == 1,
                     .script = if (is_emoji) .Common else found.script,
                     .complex = !is_emoji and found.complex,
+                    .is_upright = is_upright,
                 });
             }
         }
@@ -143,11 +161,22 @@ fn emojiEnd(bytes: []const u8, scalars: []const u21, offsets: []const u32, first
         // The next one asks for the picture of this.
         else => first + 1 < scalars.len and scalars[first + 1] == 0xfe0f,
     };
-    if (!is_emoji) return first;
+    return if (is_emoji) clusterEnd(bytes, offsets, first) else first;
+}
+
+fn clusterEnd(bytes: []const u8, offsets: []const u32, first: u32) u32 {
     const end = segment.graphemeEnd(bytes, offsets[first]);
     var next = first + 1;
     while (offsets[next] < end) next += 1;
     return next;
+}
+
+/// Whether a letter with its marks stands upright in vertical text, if the font
+/// has a form for that where it needs one. From UAX #50.
+fn isUpright(cluster: []const u21) bool {
+    if (unicode.verticalOrientation(cluster[0]) != .rotated) return true;
+    for (cluster[1..]) |mark| if (unicode.category(mark) == .Me) return true;
+    return false;
 }
 
 /// All of the text in one font, and in others where it lacks a character. The
@@ -246,17 +275,51 @@ fn fill(self: *Paragraph, clusters: []const Cluster, others: []const Cluster) Er
 
 fn shapeWith(self: *Paragraph, own: Font, typeface: *Typeface) Error![]const Cluster {
     const Setting = font.Shaper.Setting;
-    var settings: std.ArrayList(Setting) = .initBuffer(try self.builder.scratch.alloc(Setting, 2));
+    var settings: std.ArrayList(Setting) = .initBuffer(try self.builder.scratch.alloc(Setting, 3));
     if (own.small_caps) settings.appendAssumeCapacity(.{ .tag = "smcp".* });
     if (!own.kerning) settings.appendAssumeCapacity(.{ .tag = "kern".*, .value = 0 });
+    const plain = settings.items;
+    settings.appendAssumeCapacity(.{ .tag = "vert".* });
     var result: std.ArrayList(Cluster) = .empty;
     for (self.runs) |*run| {
         // The rules of a script with joined letters take several times as long.
         const cost: u32 = if (run.complex or run.is_rtl) 1 else 4;
         try self.builder.count(1 + (run.end - run.first) / cost);
+        if (!run.is_upright) {
+            try self.shapeRun(run, typeface, plain, &result);
+            continue;
+        }
+        const before = result.items.len;
         try self.shapeRun(run, typeface, settings.items, &result);
+        // The same without vertical forms tells where they go and which letters have none.
+        try self.builder.count(1 + (run.end - run.first) / cost);
+        var others: std.ArrayList(Cluster) = .empty;
+        try self.shapeRun(run, typeface, plain, &others);
+        var next: usize = 0;
+        for (result.items[before..]) |*cluster| {
+            while (next < others.items.len and others.items[next].first < cluster.first) next += 1;
+            const differs = next == others.items.len or
+                self.placeLike(cluster, &others.items[next]);
+            cluster.is_upright = differs or
+                unicode.verticalOrientation(self.scalars[cluster.first]) != .transformed_rotated;
+        }
     }
     return result.items;
+}
+
+/// Put the glyphs of a cluster where those of another shaping are, since a font
+/// can move marks with `vert` as only lines that really go down need it. Return
+/// whether the glyphs differ.
+fn placeLike(self: *Paragraph, cluster: *const Cluster, other: *const Cluster) bool {
+    const own = self.glyphs.items[cluster.glyphs[0]..cluster.glyphs[1]];
+    const others = self.glyphs.items[other.glyphs[0]..other.glyphs[1]];
+    if (cluster.first != other.first or own.len != others.len) return true;
+    var differs = false;
+    for (own, others) |*glyph, from| {
+        differs = differs or glyph.id != from.id;
+        glyph.* = .{ .id = glyph.id, .x = from.x, .y = from.y };
+    }
+    return differs;
 }
 
 fn shapeRun(

@@ -25,13 +25,13 @@ This project is incubating. It is unstable and its API will change, so pin a com
 - `Options.fonts` chooses the fonts for text. svg does not look for any either, so without it all text is left out.
 - `Options.limits`, `Target.work_max` and `Target.memory_max` bound what a file from a stranger can cost.
 
-It draws shapes, strokes, gradients, patterns, markers, `<use>`, nested files, clip paths, masks, blend modes, filters, images and text with emoji, with style sheets inside the file.
+It draws shapes, strokes, gradients, patterns, markers, `<use>`, nested files, clip paths, masks, blend modes, filters, images and text, also vertical and with emoji, with style sheets inside the file.
 
 To draw many small files, pass the allocator of an arena and reset it after each one.
 
 Not implemented:
 
-- Vertical text, `<foreignObject>` and `vector-effect`. `Document.unsupported` names them.
+- `<foreignObject>` and `vector-effect`. `Document.unsupported` names them.
 - Animation and scripts.
 
 ## Install
