@@ -37,7 +37,7 @@ pub const Error = error{
     /// An input that is not an earlier effect, a number that is not finite, or
     /// a convolution that contradicts itself.
     InvalidFilter,
-    /// More memory or time than allowed.
+    /// More time than allowed, or a layer that is too large.
     LimitExceeded,
 } || Allocator.Error;
 
@@ -46,8 +46,6 @@ pub const Graph = struct {
     effects: []const Effect,
     /// Of the whole filter. Outside it everything becomes transparent.
     region: Rect,
-    /// For the results that exist at the same time. Working space adds little.
-    bytes_max: u64 = 1 << 30,
 };
 
 pub const Input = union(enum) {
@@ -220,7 +218,6 @@ pub fn apply(gpa: Allocator, graph: Graph, layer: Layer, work: *u64) Error!void 
         .effects = graph.effects,
         .source = layer,
         .states = states,
-        .bytes_left = graph.bytes_max,
     };
     defer for (states) |state| if (state.result) |result| gpa.free(result.layer.pixels);
     work.* -= try engine.plan(work.*);
@@ -242,7 +239,6 @@ const Engine = struct {
     effects: []const Effect,
     source: Layer,
     states: []State,
-    bytes_left: u64,
 
     const State = struct {
         uses: u32 = 0,
@@ -489,15 +485,10 @@ const Engine = struct {
 
     /// Transparent, with the size of the area.
     fn create(self: *Engine, space: ColorSpace) Error!Picture {
-        const size = @as(u64, self.area.area()) * @sizeOf(Layer.Pixel);
-        if (size > self.bytes_left) return error.LimitExceeded;
-        const layer: Layer = try .init(self.gpa, self.area);
-        self.bytes_left -= size;
-        return .{ .layer = layer, .space = space };
+        return .{ .layer = try .init(self.gpa, self.area), .space = space };
     }
 
     fn release(self: *Engine, picture: Picture) void {
-        self.bytes_left += picture.layer.pixels.len * @sizeOf(Layer.Pixel);
         self.gpa.free(picture.layer.pixels);
     }
 
@@ -722,7 +713,6 @@ test "bad graphs and exceeded limits leave the layer alone" {
         .region = test_region,
     };
     const source: Input = .source_graphic;
-    const first: Input = .{ .effect = 0 };
     const kernel: Convolution = .{
         .columns = 1 << 31,
         .rows = 2,
@@ -736,7 +726,6 @@ test "bad graphs and exceeded limits leave the layer alone" {
         .{ error.InvalidFilter, .{ .offset = .{ .in = source, .by = .{ 0, math.nan(f32) } } } },
         .{ error.InvalidFilter, .{ .convolve_matrix = .{ .in = source, .convolution = kernel } } },
         .{ error.LimitExceeded, .{ .turbulence = .{ .frequency = .{ 1, 1 }, .octaves = 99 } } },
-        .{ error.LimitExceeded, .{ .merge = .{ .in = &.{ first, first } } } },
     };
     for (cases) |case| {
         var pixels: [6 * 4]Layer.Pixel = @splat(@splat(7));
@@ -744,7 +733,6 @@ test "bad graphs and exceeded limits leave the layer alone" {
         try testing.expectError(case[0], apply(testing.allocator, .{
             .region = test_region,
             .effects = &.{ flood, .{ .kind = case[1], .region = test_region } },
-            .bytes_max = 6 * 4 * 4,
         }, pixel.testLayer(&pixels, 6), &work));
         for (pixels) |p| try testing.expectEqual([4]u8{ 7, 7, 7, 7 }, p);
     }

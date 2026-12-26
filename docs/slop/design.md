@@ -136,6 +136,13 @@ Selectors have a budget of their own, one unit per comparison and byte.
 `render` counts pixels, edges, and visits to nodes, and blended pixels four times. Its default grows with the
 image, because so does the work of a normal file.
 
+Layers inside each other add up, so 255 nested groups with an opacity could ask
+for 4 GiB. [`Memory`](../../src/Memory.zig) therefore bounds what `render` has
+allocated at a time, through the allocator that everything in it uses. New
+features take part without counting anything, as long as they allocate with the
+renderer's `gpa`. The default is 1 GiB, because one result of a filter can be 25
+times as large as the image, and 64 layers of the image's size.
+
 A path that breaks into too many dashes draws nothing, as in resvg.
 
 ## The icon renderer
@@ -285,9 +292,7 @@ pictures instead.
 - The layer holds the whole region of the filter, even outside the image, since
   an offset or blur brings that in. It ends at twice the size of the image on
   each side, as in resvg.
-- All layers and results of filters that exist at once share 1 GiB. A filter
-  inside a filter inside a filter needs all of theirs. Beyond that `render`
-  returns `error.LimitExceeded`. Only an image near 2,047 pixels with regions of
-  several times its size comes close.
+- Layers and results of filters that exist at once count toward `memory_max` like
+  all others. A filter inside a filter inside a filter needs all of theirs.
 - An element whose filter shows it again through `feImage` goes without that
   filter.

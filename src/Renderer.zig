@@ -21,11 +21,10 @@ const Renderer = @This();
 
 pub const Error = Allocator.Error || error{LimitExceeded};
 
+/// Counts what is allocated at a time, so use no other one.
 gpa: Allocator,
 /// What drawing may still cost, as about one unit per pixel and per edge.
 work: u64,
-/// Bytes that filters may still take at the same time.
-room: u64 = 1 << 30,
 /// Filters see and draw nothing beyond it, however large their regions are.
 far: Rect,
 scratch: Scratch,
@@ -183,8 +182,6 @@ fn filtered(
     const far = self.far;
     defer self.far = far;
     self.far = Rect.around(boxOf(far).map(back)) orelse return null;
-    const bytes = self.room;
-    defer self.room = bytes;
     var layer = try self.upright(group, own) orelse return null;
     defer layer.deinit(self.gpa);
     return self.turned(&layer, turn, back, box);
@@ -197,9 +194,6 @@ fn upright(self: *Renderer, group: *const Tree.Group, transform: Transform) Erro
         region = if (region) |known| known.join(own) else own;
     };
     const box = (region orelse return null).meet(self.far) orelse return null;
-    const bytes = self.room;
-    defer self.room = bytes;
-    try self.reserve(box);
     var layer = try self.content(group, transform, box);
     errdefer layer.deinit(self.gpa);
     for (group.filters) |*f| try self.applyFilter(f, transform, &layer);
@@ -214,8 +208,6 @@ fn applyFilter(
 ) Error!void {
     try self.spend(step * @as(u64, source.effects.len));
     const region = source.pixels(transform) orelse return @memset(layer.pixels, @splat(0));
-    const bytes = self.room;
-    defer self.room = bytes;
     var pictures: std.ArrayList(Layer) = .empty;
     defer {
         for (pictures.items) |*picture| picture.deinit(self.gpa);
@@ -233,7 +225,6 @@ fn applyFilter(
                 .picture => |group| picture: {
                     const shown = (own orelse region).meet(layer.box) orelse
                         break :picture .{ .merge = .{ .in = &.{} } };
-                    try self.reserve(shown);
                     try pictures.ensureUnusedCapacity(self.gpa, 1);
                     const corner: Transform = .{ .e = effect.region.left, .f = effect.region.top };
                     const picture = try self.content(group, transform.multiply(corner), shown);
@@ -243,7 +234,7 @@ fn applyFilter(
             },
         };
     }
-    const graph: filter.Graph = .{ .effects = list, .region = region, .bytes_max = self.room };
+    const graph: filter.Graph = .{ .effects = list, .region = region };
     filter.apply(self.gpa, graph, layer.*, &self.work) catch |err| switch (err) {
         // Numbers beyond all bounds.
         error.InvalidFilter => @memset(layer.pixels, @splat(0)),
@@ -291,12 +282,6 @@ fn boxOf(rect: Rect) Tree.Box {
         .right = @floatFromInt(rect.right),
         .bottom = @floatFromInt(rect.bottom),
     };
-}
-
-/// Until the caller puts back what there was before.
-fn reserve(self: *Renderer, box: Rect) error{LimitExceeded}!void {
-    const bytes = @as(u64, box.area()) * @sizeOf(Layer.Pixel);
-    self.room = std.math.sub(u64, self.room, bytes) catch return error.LimitExceeded;
 }
 
 fn children(

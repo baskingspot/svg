@@ -9,6 +9,7 @@ const testing = std.testing;
 const Builder = @import("Builder.zig");
 const Elements = @import("Elements.zig");
 const Layer = @import("Layer.zig");
+const Memory = @import("Memory.zig");
 const Renderer = @import("Renderer.zig");
 const Transform = @import("Transform.zig");
 const Tree = @import("Tree.zig");
@@ -134,6 +135,9 @@ pub const Target = struct {
     /// error.LimitExceeded. By default, a billion and 1,024 times all pixels,
     /// which takes seconds.
     work_max: ?u64 = null,
+    /// Bytes to have allocated at a time before it fails with error.LimitExceeded.
+    /// By default, 1 GiB and 64 times what a layer as large as the image takes.
+    memory_max: ?usize = null,
 };
 
 /// The side of an image.
@@ -150,6 +154,24 @@ pub fn render(self: *const Document, gpa: Allocator, target: Target) RenderError
     const stride = target.stride orelse row_len;
     if (stride < row_len or target.pixels.len < row_len or
         (target.pixels.len - row_len) / stride < height - 1) return error.OutputTooSmall;
+    var memory: Memory = .{
+        .child = gpa,
+        .left = target.memory_max orelse
+            (1 << 30) + 64 * @sizeOf(Layer.Pixel) * width * height,
+    };
+    self.renderWithin(memory.allocator(), target, stride) catch |err|
+        return if (err == error.OutOfMemory and memory.exceeded) error.LimitExceeded else err;
+}
+
+fn renderWithin(
+    self: *const Document,
+    gpa: Allocator,
+    target: Target,
+    stride: usize,
+) RenderError!void {
+    const width = target.width;
+    const height = target.height;
+    const row_len = width * target.format.bytesPerPixel();
     var canvas: Layer = try .init(gpa, .{
         .left = 0,
         .top = 0,
@@ -436,6 +458,12 @@ test "a small file cannot ask for endless work" {
         .height = 8,
         .work_max = 500,
     }));
+    try testing.expectError(error.LimitExceeded, document.render(gpa, .{
+        .pixels = &pixels,
+        .width = 8,
+        .height = 8,
+        .memory_max = 500,
+    }));
 }
 
 test "however large a filter is, it cannot ask for endless work" {
@@ -458,6 +486,7 @@ test "however large a filter is, it cannot ask for endless work" {
 test {
     _ = Elements;
     _ = Layer;
+    _ = Memory;
     _ = @import("outline.zig");
     _ = @import("Shader.zig");
 }
