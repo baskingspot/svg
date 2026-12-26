@@ -1,12 +1,37 @@
 //! The renderer that the score measures.
 
 const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
 
 const Document = @import("svg").Document;
 
+/// The files that a document links to.
+const Neighbors = struct {
+    io: Io,
+    /// The document itself.
+    path: []const u8,
+
+    fn load(context: ?*anyopaque, arena: Allocator, link: []const u8) Allocator.Error!?[]const u8 {
+        const self: *const Neighbors = @ptrCast(@alignCast(context));
+        const dir = Io.Dir.path.dirname(self.path) orelse ".";
+        const path = try Io.Dir.path.join(arena, &.{ dir, link });
+        return Io.Dir.cwd().readFileAlloc(self.io, path, arena, .unlimited) catch |err|
+            switch (err) {
+                error.OutOfMemory => |e| e,
+                // resvg does not get files from the network either.
+                else => null,
+            };
+    }
+};
+
 /// Return tightly packed premultiplied BGRA8. An error counts as refused.
-pub fn draw(gpa: std.mem.Allocator, bytes: []const u8, width: usize, height: usize) ![]const u8 {
-    var document: Document = try .parse(gpa, bytes, .{});
+pub fn draw(gpa: Allocator, io: Io, path: []const u8, width: usize, height: usize) ![]const u8 {
+    const bytes = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited);
+    var neighbors: Neighbors = .{ .io = io, .path = path };
+    var document: Document = try .parse(gpa, bytes, .{
+        .loader = .{ .context = &neighbors, .load = Neighbors.load },
+    });
     defer document.deinit(gpa);
     if (document.unsupported.count() != 0) return error.Unsupported;
     const pixels = try gpa.alloc(u8, width * height * 4);

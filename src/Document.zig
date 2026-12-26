@@ -8,8 +8,10 @@ const testing = std.testing;
 
 const Builder = @import("Builder.zig");
 const Elements = @import("Elements.zig");
+const gzip = @import("gzip.zig");
 const Layer = @import("Layer.zig");
 const Memory = @import("Memory.zig");
+const Picture = @import("Picture.zig");
 const Renderer = @import("Renderer.zig");
 const Transform = @import("Transform.zig");
 const Tree = @import("Tree.zig");
@@ -26,6 +28,7 @@ unsupported: Features,
 
 pub const Feature = enum {
     foreign_object,
+    /// One in a format that this build does not read.
     image,
     text,
     vector_effect,
@@ -57,7 +60,8 @@ pub const Loader = struct {
     ) Allocator.Error!?[]const u8,
 };
 
-/// Files beyond them fail with error.LimitExceeded.
+/// Files beyond them fail with error.LimitExceeded. SVG images count towards
+/// the limits of the document around them.
 pub const Limits = struct {
     elements: usize = 1_000_000,
     /// Attributes of one element.
@@ -70,29 +74,40 @@ pub const Limits = struct {
     nodes: usize = 1_000_000,
     /// Elements and references inside each other.
     depth: usize = 256,
+    /// Pixels of all images.
+    pixels: u64 = 1 << 26,
+    /// Bytes that compressed SVG files expand to.
+    unpacked: usize = 64 << 20,
 };
 
 pub const ParseError = Allocator.Error || error{
     InvalidXml,
     InvalidSvg,
     InvalidSize,
+    InvalidGzip,
+    /// The file is compressed, and the build lacks the option `gzip`.
+    UnsupportedGzip,
     LimitExceeded,
 };
 pub const RenderError = Allocator.Error || error{ InvalidSize, OutputTooSmall, LimitExceeded };
 
-/// The document keeps nothing of bytes or options. To use its memory again for
+/// The bytes may be compressed with gzip. The document keeps nothing of them or
+/// of the options. To use its memory again for
 /// the next one, pass the allocator of an arena and reset that instead of deinit.
 pub fn parse(gpa: Allocator, bytes: []const u8, options: Options) ParseError!Document {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     errdefer arena.deinit();
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
-    const elements: Elements = try .parse(scratch.allocator(), bytes, options.limits);
+    // What is left of the limits.
+    var own = options;
+    const plain = try gzip.unpack(scratch.allocator(), bytes, &own.limits.unpacked);
+    const elements: Elements = try .parse(scratch.allocator(), plain, &own.limits);
     var builder: Builder = .{
         .arena = arena.allocator(),
         .scratch = scratch.allocator(),
         .elements = &elements,
-        .options = &options,
+        .options = &own,
     };
     const tree = try builder.build();
     return .{
@@ -520,6 +535,7 @@ test {
     _ = Layer;
     _ = Memory;
     _ = @import("outline.zig");
+    _ = Picture;
     _ = @import("Shader.zig");
     _ = @import("vertices.zig");
 }

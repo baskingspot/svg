@@ -19,6 +19,9 @@ up.
 `just score filters/feTile` runs the files whose path starts that way and prints
 the result of each, with the renderer's error or the number of pixels that differ.
 
+The renderer reads the files that a test links to, such as images, from the suite. It
+gets none from the network.
+
 The first run downloads the suite. It is pinned in [`build.zig.zon`](build.zig.zon),
 in a package of its own, so neither users of svg nor its unit tests fetch it. No
 resvg binary is needed.

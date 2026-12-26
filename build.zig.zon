@@ -36,6 +36,18 @@
             .url = "git+https://github.com/baskingspot/raster#08e8fb35924a19a28820f58067841819cbfdd46f",
             .hash = "raster-0.0.0-N6U0YJptAQB8RX8MdZhLLldcbIJz5fFjZRU3f6kMQEeI",
         },
+        // For the option `image`. It needs compress itself, so keep both at one version of that.
+        .image = .{
+            .url = "git+https://github.com/baskingspot/image#8f285f329e5c9f4ada171584917152dab35807f4",
+            .hash = "image-0.1.0-wcK7jEecJwBq0Q9tpm-824qMg5B8lH89giuM0pemkBLx",
+            .lazy = true,
+        },
+        // For the option `gzip`.
+        .compress = .{
+            .url = "https://baskingspot.dev/compress/v0.4.0.tar.gz",
+            .hash = "compress-0.4.0-VxR1WnphPACdWf7g-MHTuia3HdkBRgnfD60TsKhyZXSR",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",

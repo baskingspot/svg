@@ -140,6 +140,7 @@ pub const Key = enum {
     @"flood-opacity",
     @"font-size",
     @"lighting-color",
+    @"image-rendering",
     @"marker-end",
     @"marker-mid",
     @"marker-start",
@@ -227,22 +228,22 @@ pub const Element = struct {
     }
 };
 
-/// Strings borrow the arena or the document.
-pub fn parse(arena: Allocator, bytes: []const u8, limits: Limits) !Elements {
+/// Strings borrow the arena or the document. The limits lose what this uses.
+pub fn parse(arena: Allocator, bytes: []const u8, limits: *Limits) !Elements {
     var reader: xml.Reader = try .init(arena, bytes, .{
         .max_attributes = limits.attributes,
         .max_expansion = limits.entities,
     });
+    defer limits.entities = reader.expansion;
     var root: ?*Element = null;
     var current: ?*Element = null;
     var ids: std.StringHashMapUnmanaged(*Element) = .empty;
     var rules: std.ArrayList(css.Rule) = .empty;
     var sheet: std.ArrayList(u8) = .empty;
-    var count: usize = 0;
     while (try reader.next()) |event| switch (event) {
         .start => |start| {
-            count += 1;
-            if (count > limits.elements) return error.LimitExceeded;
+            limits.elements = std.math.sub(usize, limits.elements, 1) catch
+                return error.LimitExceeded;
             const element = try arena.create(Element);
             element.* = .{
                 .tag = tagOf(start),
@@ -284,6 +285,7 @@ pub fn parse(arena: Allocator, bytes: []const u8, limits: Limits) !Elements {
         try cascade.apply(element);
         next = element.first orelse after(element);
     }
+    limits.style = cascade.work;
     return .{ .root = root.?, .ids = ids };
 }
 
@@ -342,9 +344,10 @@ const Cascade = struct {
             while (declarations.next()) |declaration| try self.declare(declaration);
         }
         element.properties = try self.arena.dupe(Property, self.properties.items);
-        // References read all but the outlines each time.
+        // References read all but the outlines and pictures each time.
         var text: usize = 0;
         for (element.properties) |property| {
+            if (property.key == .href and element.tag == .image) continue;
             if (property.key != .d and property.key != .points) text += property.value.len;
         }
         element.cost = 1 + text / 256;

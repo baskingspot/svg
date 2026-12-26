@@ -17,8 +17,10 @@ const Element = Elements.Element;
 const Key = Elements.Key;
 const blend = @import("filter/blend.zig");
 const FilterBuilder = @import("FilterBuilder.zig");
+const Image = @import("Image.zig");
 const outline = @import("outline.zig");
 const path = @import("path.zig");
+const Picture = @import("Picture.zig");
 const Shader = @import("Shader.zig");
 const Transform = @import("Transform.zig");
 const Tree = @import("Tree.zig");
@@ -35,7 +37,8 @@ arena: Allocator,
 /// For what the tree does not need.
 scratch: Allocator,
 elements: *const Elements,
-options: *const Document.Options,
+/// Its limits are what is left of them, apart from nodes and depth.
+options: *Document.Options,
 unsupported: Document.Features = .empty,
 /// Elements drawn, and what else takes as long.
 nodes: usize = 0,
@@ -57,6 +60,7 @@ circles: std.AutoHashMapUnmanaged(*Element, void) = .empty,
 cycles: Cycles = .{},
 /// Of paths with markers, by their commands.
 corners: std.AutoHashMapUnmanaged([*]const raster.Command, []const vertices.Vertex) = .empty,
+pictures: Picture.Cache = .{},
 /// Room for the path being read.
 commands: std.ArrayList(raster.Command) = .empty,
 /// And for its dashes.
@@ -121,6 +125,7 @@ const Style = struct {
     linear_light: bool = false,
     /// At the start, in the middle and at the end.
     markers: [3]?*Element = @splat(null),
+    smoothing: Image.Smoothing = .cubic,
 
     fn init(self: *const Builder, element: *const Element, inherited: ?*const Style) Style {
         const initial: Style = .{
@@ -176,6 +181,8 @@ const Style = struct {
                 .@"marker-start" => style.markers[0] = self.linked(text),
                 .@"marker-mid" => style.markers[1] = self.linked(text),
                 .@"marker-end" => style.markers[2] = self.linked(text),
+                .@"image-rendering" => style.smoothing = Image.Smoothing.parse(text) orelse
+                    initial.smoothing,
                 else => {},
             }
         }
@@ -324,8 +331,8 @@ pub fn add(
     parent: *Frame,
 ) Error!void {
     switch (e.tag) {
-        .a, .g, .svg, .@"switch" => if (state.clipping) return,
-        .circle, .ellipse, .image, .line, .path, .polygon, .polyline, .rect, .text, .use => {},
+        .a, .g, .image, .svg, .@"switch" => if (state.clipping) return,
+        .circle, .ellipse, .line, .path, .polygon, .polyline, .rect, .text, .use => {},
         .foreignObject => {},
         else => return,
     }
@@ -338,7 +345,6 @@ pub fn add(
         .use => return self.useElement(&scope, state, parent),
         .svg => return self.svgElement(&scope, state, parent),
         // These go into a group like the shapes below once we can draw them.
-        .image => return self.unsupported.insert(.image),
         .text => return self.unsupported.insert(.text),
         .foreignObject => return self.unsupported.insert(.foreign_object),
         else => {},
@@ -346,6 +352,7 @@ pub fn add(
     var frame = self.open(&scope, state, parent);
     switch (e.tag) {
         .a, .g => try self.children(&scope, state, &frame),
+        .image => try self.image(&scope, state, &frame),
         .@"switch" => {
             var it = e.first;
             while (it) |child| : (it = child.next) {
@@ -371,7 +378,7 @@ pub fn enter(self: *Builder) !void {
 }
 
 /// Use a definition again that goes this much deeper, as drawing it will.
-fn reenter(self: *Builder, height: usize) !void {
+pub fn reenter(self: *Builder, height: usize) !void {
     if (height > self.options.limits.depth - self.depth) return error.LimitExceeded;
     self.deepest = @max(self.deepest, self.depth + height);
 }
@@ -527,7 +534,7 @@ fn mask(
     }
     if (!isSize(width) or !isSize(height)) return null;
     var result: Tree.Mask = .{
-        .region = try self.viewport(x, y, .{ width, height }),
+        .region = try self.viewport(boxAt(x, y, .{ width, height })),
         .root = .{},
     };
     if (content_boxed) result.transform = box.transform();
@@ -603,7 +610,7 @@ fn useElement(self: *Builder, scope: *const Scope, state: *const State, parent: 
         inner.context = &context;
         if (isSize(size[0]) and isSize(size[1])) {
             inner.view = size;
-            if (clipsContent(&symbol)) frame.group.clip = try self.viewport(left, top, size);
+            if (clipsContent(&symbol)) frame.group.clip = try self.viewport(boxAt(left, top, size));
         }
         // The viewport goes around the effects of the reference, and those of
         // the symbol are inside.
@@ -645,7 +652,7 @@ fn svgElement(self: *Builder, scope: *const Scope, state: *const State, parent: 
     const sized = state.use_size[0] != null or state.use_size[1] != null or
         (e.has(.width) and e.has(.height));
     if (valid and sized and clipsContent(scope))
-        frame.group.clip = try self.viewport(x, y, size);
+        frame.group.clip = try self.viewport(boxAt(x, y, size));
     var content = within(&frame, (Transform{ .e = x, .f = y }).multiply(viewTransform(e, size)));
     try self.children(scope, &inner, &content);
     try self.close(&content, scope, &inner, &frame);
@@ -661,8 +668,8 @@ fn wrap(self: *Builder, frame: *Frame, parent: *Frame) Error!void {
     parent.group.append(node);
 }
 
-fn viewport(self: *Builder, x: f64, y: f64, size: [2]f64) Error!*const Tree.Clip {
-    const box: Box = .{ .left = x, .top = y, .right = x + size[0], .bottom = y + size[1] };
+/// A clip path that shows one rectangle.
+pub fn viewport(self: *Builder, box: Box) Error!*const Tree.Clip {
     const node = try self.pathNode(try outline.rect(self.arena, box, 0, 0), box);
     node.content.path.is_rect = true;
     node.content.path.fill = .{ .paint = .{ .color = black } };
@@ -671,6 +678,10 @@ fn viewport(self: *Builder, x: f64, y: f64, size: [2]f64) Error!*const Tree.Clip
     result.root.append(node);
     result.root.close();
     return result;
+}
+
+fn boxAt(x: f64, y: f64, size: [2]f64) Box {
+    return .{ .left = x, .top = y, .right = x + size[0], .bottom = y + size[1] };
 }
 
 fn clipsContent(scope: *const Scope) bool {
@@ -687,7 +698,7 @@ fn viewBox(e: *const Element) ?value.ViewBox {
     return if (isSize(box.width) and isSize(box.height)) box else null;
 }
 
-fn aspectRatio(e: *const Element) value.AspectRatio {
+pub fn aspectRatio(e: *const Element) value.AspectRatio {
     return value.aspectRatio(e.get(.preserveAspectRatio) orelse "") orelse .{};
 }
 
@@ -715,7 +726,27 @@ fn share(alignment: value.Align) f64 {
     };
 }
 
-// Shapes and their paint.
+// Images, and shapes with their paint.
+
+fn image(self: *Builder, scope: *const Scope, state: *const State, frame: *Frame) Error!void {
+    const picture = try Picture.load(self, scope.element) orelse return;
+    const width = self.lengthOf(scope, .width, state);
+    const height = self.lengthOf(scope, .height, state);
+    // A missing side keeps the shape of the picture.
+    const size: [2]f64 = .{
+        width orelse if (height) |h| picture.width * h / picture.height else picture.width,
+        height orelse if (width) |w| picture.height * w / picture.width else picture.height,
+    };
+    if (!isSize(size[0]) or !isSize(size[1])) return;
+    const x = self.lengthOf(scope, .x, state) orelse 0;
+    const y = self.lengthOf(scope, .y, state) orelse 0;
+    try picture.add(self, &frame.group, .{
+        .box = boxAt(x, y, size),
+        .aspect = aspectRatio(scope.element),
+        .smoothing = scope.style.smoothing,
+        .visible = scope.style.visible,
+    });
+}
 
 fn shape(self: *Builder, scope: *const Scope, state: *const State, frame: *Frame) Error!void {
     const style = &scope.style;
@@ -869,11 +900,7 @@ fn marker(
             if (inner.group.first == null) return;
             inner.group.close();
             if (shown) |box| if (inner.group.ink) |ink| if (!std.meta.eql(box, box.join(ink))) {
-                inner.group.clip = try self.viewport(
-                    box.left,
-                    box.top,
-                    .{ box.width(), box.height() },
-                );
+                inner.group.clip = try self.viewport(box);
             };
             if (!context.placed) shared = inner.group;
             cost = self.nodes - before;
@@ -890,7 +917,7 @@ fn hidesOverflow(scope: *const Scope) bool {
     return isOneOf(text, &.{ "hidden", "scroll" });
 }
 
-fn pathNode(self: *Builder, commands: []const raster.Command, hull: Box) Error!*Tree.Node {
+pub fn pathNode(self: *Builder, commands: []const raster.Command, hull: Box) Error!*Tree.Node {
     const node = try self.arena.create(Tree.Node);
     node.* = .{ .content = .{ .path = .{ .commands = commands, .hull = hull } } };
     return node;

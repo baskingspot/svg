@@ -151,6 +151,35 @@ have a transform. A nested `<svg>` that clips counts as such a group, as in resv
 Where the modes that keep a color's hue, saturation or luminosity leave the
 range, we follow the standard. resvg cuts off negative channels there.
 
+## Images
+
+[`Picture`](../../src/Picture.zig) finds what a link leads to and adds it to the
+tree, for `<image>` and `<feImage>`. Whatever type a link names, the bytes
+decide how to read it, because that type is often wrong. A `data:` link of a type
+that resvg does not know draws nothing.
+
+`parse` decodes an image once per link. The document then needs neither the file
+nor the loader, and threads can draw it at once. The cost is four bytes per pixel
+while the document lives. An animation shows its first frame. We ignore color
+profiles and the orientation in EXIF data, as resvg does. A broken file draws
+nothing, even where resvg would show the part of a JPEG that it could read.
+
+An SVG image is a document of its own, and its tree becomes a group in the tree
+around it. It inherits nothing, and `currentColor` in it is black. It loads no
+files, as SVG and resvg have it, so it cannot contain itself. We clip it to its
+box, as SVG asks and browsers do. resvg lets it draw outside.
+
+[`Image`](../../src/Image.zig) samples pixels as resvg does: Mitchell and
+Netravali's cubic by default, and the closest pixel for an image in its own size,
+which the cubic would blur. An image that shrinks a lot looks rough, since the
+cubic looks at 16 pixels however many there are to a pixel of the canvas. An
+average over all of them would look better and differ from resvg.
+
+The decoders are most of a small binary, and icons need none. They are behind the
+build options `image` and `gzip`, and a build without them fetches nothing.
+`Document.unsupported` then has `image` if a file needs one, and a compressed
+document fails with `error.UnsupportedGzip`.
+
 ## Memory
 
 Everything uses the caller's allocator. `parse` allocates in arenas and `render`
@@ -181,6 +210,17 @@ allocated at a time, through the allocator that everything in it uses. New
 features take part without counting anything, as long as they allocate with the
 renderer's `gpa`. The default is 1 GiB, because one result of a filter can be 25
 times as large as the image, and 64 layers of the image's size.
+
+Images have two budgets more, because a file of a few kilobytes can expand to
+gigabytes: `limits.pixels` for all that `parse` decodes and `limits.unpacked` for
+what comes out of gzip. Broken files count too. An SVG image takes all it uses
+from the limits of the document around it, or a file with a thousand of them
+could do a thousand times the work. A JPEG file may go over its pixels only 100
+times. Drawing a pixel of an image costs 3 to 15 units more, which is how much
+longer it takes: the cubic reads 16 pixels.
+
+A decoded image belongs to the document, so it counts here and not toward
+`memory_max`. Drawing it allocates only its mask.
 
 A path that breaks into too many dashes draws nothing, as in resvg.
 

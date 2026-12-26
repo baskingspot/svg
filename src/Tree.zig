@@ -1,4 +1,4 @@
-//! What a document draws, with nothing left to look up: groups and paths whose
+//! What a document draws, with nothing left to look up: groups, images and paths whose
 //! colors, lengths and references Builder.zig resolved. Renderer.zig draws any
 //! group of it, at any size, without changing it. Patterns, masks, markers and
 //! glyphs are groups too.
@@ -10,6 +10,7 @@ const raster = @import("raster");
 
 const effects = @import("effects.zig");
 const blend = @import("filter/blend.zig");
+const Image = @import("Image.zig");
 const outline = @import("outline.zig");
 const Gradient = @import("Shader.zig").Gradient;
 const Transform = @import("Transform.zig");
@@ -24,7 +25,7 @@ pub const Node = struct {
     next: ?*Node = null,
     content: Content,
 
-    pub const Content = union(enum) { group: Group, path: Path };
+    pub const Content = union(enum) { group: Group, image: Image, path: Path };
 };
 
 pub const Group = struct {
@@ -77,6 +78,7 @@ pub const Group = struct {
                     group.blends = true;
             }
             const child = switch (node.content) {
+                .image => |*image| image.area.hull,
                 .path => |*path| path.ink(),
                 .group => |*inner| inner.inkInParent(),
             } orelse continue;
@@ -84,6 +86,7 @@ pub const Group = struct {
         }
         const node = group.first orelse return;
         group.is_single = node.next == null and switch (node.content) {
+            .image => true,
             .path => |*path| path.fill == null or path.stroke == null,
             .group => |*inner| inner.is_single,
         };
@@ -116,6 +119,7 @@ pub const Group = struct {
         var it = group.first;
         while (it) |node| : (it = node.next) {
             const child = switch (node.content) {
+                .image => |*image| image.area.hull,
                 .path => |*path| outline.box(path.commands, .tight),
                 .group => |*inner| if (inner.box()) |b| b.map(inner.transform) else null,
             } orelse continue;

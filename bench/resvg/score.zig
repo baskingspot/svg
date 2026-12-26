@@ -215,11 +215,10 @@ fn row(out: *Io.Writer, name: []const u8, counts: *const Counts) !void {
 }
 
 fn compare(arena: Allocator, io: Io, path: []const u8) !Result {
-    const bytes = try Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited);
     const png = try mem.concat(arena, u8, &.{ mem.cutSuffix(u8, path, "svg").?, "png" });
     const theirs = try decode(arena, try Io.Dir.cwd().readFileAlloc(io, png, arena, .unlimited));
     const ours: Picture = .{
-        .pixels = renderer.draw(arena, bytes, theirs.width, theirs.height) catch |err|
+        .pixels = renderer.draw(arena, io, path, theirs.width, theirs.height) catch |err|
             return .{ .verdict = .refused, .detail = @errorName(err) },
         .width = theirs.width,
         .height = theirs.height,

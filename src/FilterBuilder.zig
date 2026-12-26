@@ -16,6 +16,7 @@ const Key = Elements.Key;
 const filter = @import("filter.zig");
 const Kind = filter.Effect.Kind;
 const Input = filter.Input;
+const Picture = @import("Picture.zig");
 const Tree = @import("Tree.zig");
 const Box = Tree.Box;
 const value = @import("value.zig");
@@ -266,7 +267,7 @@ fn add(self: *FilterBuilder, e: *Element, around: *const Scope) Error!void {
         .region = self.subregion(&scope, &kind),
         .color_space = colorSpace(&scope),
     };
-    if (e.tag == .feImage) if (try self.picture(e)) |group| {
+    if (e.tag == .feImage) if (try self.picture(&scope, result.region)) |group| {
         result.kind = .{ .picture = group };
     };
     const index: u32 = @intCast(self.list.items.len);
@@ -277,7 +278,11 @@ fn add(self: *FilterBuilder, e: *Element, around: *const Scope) Error!void {
 /// Every reference to a filter reads all of its text again.
 fn charge(self: *FilterBuilder, e: *const Element) Error!void {
     var bytes: usize = 0;
-    for (e.attributes) |attr| bytes += attr.value.len;
+    for (e.attributes) |attr| {
+        // Picture.zig reads a link to an image only once.
+        if (mem.eql(u8, attr.name, "href") and value.href(attr.value) == null) continue;
+        bytes += attr.value.len;
+    }
     try self.builder.count(1 + bytes / 256);
 }
 
@@ -534,23 +539,36 @@ fn channel(name: ?[]const u8) filter.Effect.Channel {
     };
 }
 
-/// The element that an feImage shows. Null if that draws nothing.
-fn picture(self: *FilterBuilder, e: *const Element) Error!?*const Tree.Group {
+/// The element or image that an feImage shows. Null if that draws nothing.
+fn picture(self: *FilterBuilder, scope: *const Scope, region: Box) Error!?*const Tree.Group {
     const b = self.builder;
-    const link = e.get(.href) orelse return null;
-    const id = value.href(link) orelse {
-        b.unsupported.insert(.image);
-        return null;
-    };
-    const shown = b.elements.ids.get(id) orelse return null;
+    const link = scope.element.get(.href) orelse return null;
     try b.enter();
     defer b.depth -= 1;
+    const id = value.href(link) orelse return self.file(scope, region);
+    const shown = b.elements.ids.get(id) orelse return null;
     var frame: Builder.Frame = .{};
     try b.add(shown, try b.place(shown.up orelse return null), self.state, &frame);
     if (frame.group.first == null) return null;
     frame.group.close();
     const group = try b.arena.create(Tree.Group);
     group.* = frame.group;
+    return group;
+}
+
+/// The image that an feImage links to, fitted to the region.
+fn file(self: *FilterBuilder, scope: *const Scope, region: Box) Error!?*const Tree.Group {
+    const b = self.builder;
+    if (!region.hasArea()) return null;
+    const found = try Picture.load(b, scope.element) orelse return null;
+    const group = try b.arena.create(Tree.Group);
+    group.* = .{};
+    try found.add(b, group, .{
+        .box = .{ .left = 0, .top = 0, .right = region.width(), .bottom = region.height() },
+        .aspect = Builder.aspectRatio(scope.element),
+        .smoothing = scope.style.smoothing,
+    });
+    group.close();
     return group;
 }
 

@@ -10,6 +10,7 @@ const raster = @import("raster");
 const effects = @import("effects.zig");
 const filter = @import("filter.zig");
 const blend = @import("filter/blend.zig");
+const Image = @import("Image.zig");
 const Layer = @import("Layer.zig");
 const Mask = Layer.Mask;
 const Rect = Layer.Rect;
@@ -296,6 +297,7 @@ fn children(
         try self.spend(step);
         switch (node.content) {
             .group => |*inner| try self.draw(inner, transform, target),
+            .image => |*shown| try self.image(shown, transform, target),
             .path => |*path| {
                 if (path.stroke_first) try self.stroke(path, transform, target);
                 try self.fill(path, transform, target);
@@ -328,6 +330,36 @@ fn stroke(
     const box = target.box.meet(all) orelse return;
     const levels = try self.cover(path, transform, .{ .stroke = how }, box) orelse return;
     try self.paint(how.paint, how.opacity, transform, .{ .box = box, .levels = levels }, target);
+}
+
+fn image(self: *Renderer, shown: *const Image, transform: Transform, target: Target) Error!void {
+    const box = target.box.meet(fillBox(&shown.area, transform) orelse return) orelse return;
+    const sampler = Image.Sampler.init(shown, transform) orelse return;
+    const part: Part = .{ .fill = .nonzero };
+    const levels = try self.cover(&shown.area, transform, part, box) orelse return;
+    const shape: Mask = .{ .box = box, .levels = levels };
+    try self.spend(box.area() * sampler.cost());
+    const width = box.width();
+    var y = box.top;
+    while (y < box.bottom) : (y += 1) {
+        const visible = shape.row(y, box.left, width);
+        if (target.mask) |mask| Layer.scale(visible, mask.row(y, box.left, width));
+        const pixels = target.layer.row(y, box.left, width);
+        var colors: [64]Layer.Pixel = undefined;
+        var x: usize = 0;
+        while (x < width) {
+            const count = @min(colors.len, width - x);
+            defer x += count;
+            if (std.mem.allEqual(u8, visible[x..][0..count], 0)) continue;
+            sampler.row(box.left + @as(i32, @intCast(x)), y, colors[0..count]);
+            Layer.composite(
+                pixels[x..][0..count],
+                colors[0..count],
+                visible[x..][0..count],
+                target.opacity,
+            );
+        }
+    }
 }
 
 fn fillBox(path: *const Tree.Path, transform: Transform) ?Rect {
@@ -489,6 +521,8 @@ fn unite(self: *Renderer, group: *const Tree.Group, transform: Transform, mask: 
                 part.intersect(&shown);
                 mask.unite(&part);
             },
+            // Only shapes clip.
+            .image => {},
         }
     }
 }
