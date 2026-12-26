@@ -329,6 +329,19 @@ test "a small file cannot ask for endless work" {
         .limits = limits,
     }));
 
+    // Every definition here knows the one it needs already, but drawing nests them all.
+    inline for (.{.{ "clipPath", "clip-path" }}) |names| {
+        var deep: std.ArrayList(u8) = .empty;
+        defer deep.deinit(gpa);
+        try deep.appendSlice(gpa, head ++ "viewBox='0 0 9 9'>");
+        for (0..300) |i| try deep.print(gpa, "<" ++ names[0] ++
+            " maskUnits='userSpaceOnUse' id='a{d}'><rect width='9' height='9' fill='white' " ++
+            names[1] ++ "='url(#a{d})'/></" ++ names[0] ++ "><rect width='1' height='1' " ++
+            names[1] ++ "='url(#a{d})'/>", .{ i + 1, i, i + 1 });
+        try deep.appendSlice(gpa, "</svg>");
+        try testing.expectError(error.LimitExceeded, parse(gpa, deep.items, .{}));
+    }
+
     var document: Document = try .parse(gpa, everything, .{});
     defer document.deinit(gpa);
     var pixels: [256]u8 = undefined;

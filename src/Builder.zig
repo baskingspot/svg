@@ -37,6 +37,8 @@ unsupported: Document.Features = .empty,
 nodes: usize = 0,
 /// Elements and references around the one being read.
 depth: usize = 0,
+/// The greatest depth since the closest definition around began.
+deepest: usize = 0,
 /// Definitions where they stand, which is what they inherit from.
 scopes: std.AutoHashMapUnmanaged(*Element, *const Scope) = .empty,
 gradients: std.AutoHashMapUnmanaged(*Element, Server) = .empty,
@@ -46,7 +48,7 @@ commands: std.ArrayList(raster.Command) = .empty,
 /// And for its dashes.
 dashes: std.ArrayList(f64) = .empty,
 
-const Cached = struct { view: [2]f64, clip: ?*const Tree.Clip };
+const Cached = struct { view: [2]f64, height: usize, clip: ?*const Tree.Clip };
 
 /// An element that is drawn or that defines something, with what it inherits.
 pub const Scope = struct {
@@ -340,6 +342,13 @@ fn count(self: *Builder, nodes: usize) !void {
 fn enter(self: *Builder) !void {
     if (self.depth == self.options.limits.depth) return error.LimitExceeded;
     self.depth += 1;
+    self.deepest = @max(self.deepest, self.depth);
+}
+
+/// Use a definition again that goes this much deeper, as drawing it will.
+fn reenter(self: *Builder, height: usize) !void {
+    if (height > self.options.limits.depth - self.depth) return error.LimitExceeded;
+    self.deepest = @max(self.deepest, self.depth + height);
 }
 
 fn open(self: *Builder, scope: *const Scope, state: *const State, parent: *const Frame) Frame {
@@ -419,8 +428,13 @@ fn clip(self: *Builder, e: *Element, around: *const State, object: *Tree.Group) 
     if (next) |other| result.clip = try self.clip(other, &state, object) orelse return null;
     // Many shapes often share one.
     const shared = !boxed and next == null;
-    if (shared) if (self.clips.get(e)) |known| if (mem.eql(f64, &known.view, &state.view))
+    if (shared) if (self.clips.get(e)) |known| if (mem.eql(f64, &known.view, &state.view)) {
+        try self.reenter(known.height);
         return @constCast(known.clip);
+    };
+    const around_deepest = self.deepest;
+    self.deepest = self.depth;
+    defer self.deepest = @max(self.deepest, around_deepest);
     var frame: Frame = .{};
     try self.children(scope, &state, &frame);
     frame.group.close();
@@ -430,7 +444,11 @@ fn clip(self: *Builder, e: *Element, around: *const State, object: *Tree.Group) 
         found = try self.arena.create(Tree.Clip);
         found.?.* = result;
     }
-    if (shared) try self.clips.put(self.scratch, e, .{ .view = state.view, .clip = found });
+    if (shared) try self.clips.put(self.scratch, e, .{
+        .view = state.view,
+        .height = self.deepest - self.depth,
+        .clip = found,
+    });
     return found;
 }
 

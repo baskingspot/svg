@@ -100,6 +100,8 @@ above any real file and end after seconds.
 
 References multiply everything, so `limits.nodes` counts each element as often as
 it is read. One with long text, a long path or many dashes counts as several.
+A definition that is kept for the next reference also keeps how deep it goes, since
+`limits.depth` bounds the stack that drawing needs as well as that of reading.
 Selectors have a budget of their own, one unit per comparison and byte.
 
 `render` counts pixels, edges, and visits to nodes. Its default grows with the
