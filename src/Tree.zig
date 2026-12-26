@@ -32,6 +32,7 @@ pub const Group = struct {
     /// Draw the children on their own before they meet what is below.
     isolate: bool = false,
     clip: ?*const Clip = null,
+    mask: ?*const Mask = null,
     first: ?*Node = null,
     last: ?*Node = null,
     /// Around all that the children draw, in their units. Null if that is nothing.
@@ -55,7 +56,8 @@ pub const Group = struct {
 
     /// Whether the children can meet what is below one at a time.
     pub fn isPlain(group: *const Group) bool {
-        return group.opacity == 1 and !group.isolate and group.clip == null;
+        return group.opacity == 1 and !group.isolate and group.clip == null and
+            group.mask == null;
     }
 
     /// Call when all children are there.
@@ -81,6 +83,8 @@ pub const Group = struct {
             const inside = clip.root.ink orelse return null;
             result = result.meet(inside.map(clip.transform)) orelse return null;
         }
+        if (group.mask) |mask| result = result.meet(mask.ink() orelse return null) orelse
+            return null;
         return result.map(group.transform);
     }
 
@@ -109,6 +113,26 @@ pub const Clip = struct {
     root: Group,
     /// Another one that applies as well.
     clip: ?*const Clip = null,
+};
+
+/// Shows as much as the paint in the group is bright, or opaque.
+pub const Mask = struct {
+    /// A rectangle in the units of the children it masks. Outside it nothing shows.
+    region: *const Clip,
+    /// From the units of the group to those of the children it masks.
+    transform: Transform = .{},
+    root: Group,
+    kind: Kind = .luminance,
+    /// Another one that applies as well.
+    mask: ?*const Mask = null,
+
+    pub const Kind = enum { luminance, linear_luminance, alpha };
+
+    /// Around all that shows, in the units of the children it masks.
+    pub fn ink(mask: *const Mask) ?Box {
+        const paint = mask.root.ink orelse return null;
+        return paint.map(mask.transform).meet(mask.region.root.ink orelse return null);
+    }
 };
 
 pub const Path = struct {

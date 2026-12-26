@@ -29,7 +29,6 @@ pub const Feature = enum {
     foreign_object,
     image,
     marker,
-    mask,
     pattern,
     text,
     vector_effect,
@@ -258,6 +257,36 @@ test "clip paths inside each other multiply" {
     , 2, &.{ 0, 0, 0xff000000, 0x80000000 });
 }
 
+test "a mask shows as much as its paint is bright and opaque, within its region" {
+    try expectPixels(
+        \\viewBox='0 0 4 1'>
+        \\<mask id='a' maskUnits='userSpaceOnUse' x='0' y='0' width='3' height='1'>
+        \\<g fill='white'><rect width='1' height='1'/>
+        \\<rect x='1' width='1' height='1' opacity='.5'/>
+        \\<rect x='2' width='1' height='1' fill='red'/><rect x='3' width='1' height='1'/></g></mask>
+        \\<rect width='4' height='1' fill='blue' mask='url(#a)'/>
+    , 4, &.{ 0xff0000ff, 0x800000ff, 0x360000ff, 0 });
+}
+
+test "a mask applies to another one, each with its own kind" {
+    try expectPixels(
+        \\viewBox='0 0 3 1'><mask id='a' mask-type='alpha'><rect width='2' height='1'/></mask>
+        \\<mask id='b' mask='url(#a)' color-interpolation='linearRGB'>
+        \\<rect x='1' width='2' height='1' fill='gray'/></mask>
+        \\<rect width='3' height='1' mask='url(#b)'/>
+    , 3, &.{ 0, 0x37000000, 0 });
+}
+
+test "a circle of masks opens at the same reference from wherever it is entered" {
+    try expectPixels(
+        \\viewBox='0 0 2 1'>
+        \\<mask id='a'><rect width='9' height='9' fill='red' mask='url(#b)'/></mask>
+        \\<mask id='b'><rect width='9' height='9' fill='lime' mask='url(#a)'/></mask>
+        \\<rect width='1' height='1' mask='url(#a)'/>
+        \\<rect x='1' width='1' height='1' mask='url(#b)'/>
+    , 2, &.{ 0x27000000, 0xb6000000 });
+}
+
 test "an image of another shape has the document in its middle, and rows keep their padding" {
     const bytes = head ++ "viewBox='0 0 1 1'><rect width='1' height='1' fill='#102030'/></svg>";
     var document: Document = try .parse(testing.allocator, bytes, .{});
@@ -286,6 +315,9 @@ const everything = head ++
     \\<stop offset='1'/></linearGradient><clipPath id='c'><circle r='7'/></clipPath>
     \\<g clip-path='url(#c)' opacity='.5'><rect id='r' width='9' height='5' fill='url(#g)'/>
     \\<path class='a' d='M0 0L9 9' stroke-dasharray='1 2' pathLength='20'/></g>
+    \\<mask id='m'><circle r='7' fill='red'/></mask><mask id='n' mask='url(#m)'>
+    \\<circle r='5' fill='red' mask='url(#n)'/></mask>
+    \\<g clip-path='url(#c)' mask='url(#n)'><use href='#r'/></g>
     \\<use href='#r' fill='context-fill'/><svg x='1' width='5' height='5'><use href='#r'/></svg>
     \\<text>a</text></svg>
 ;
@@ -330,7 +362,7 @@ test "a small file cannot ask for endless work" {
     }));
 
     // Every definition here knows the one it needs already, but drawing nests them all.
-    inline for (.{.{ "clipPath", "clip-path" }}) |names| {
+    inline for (.{ .{ "mask", "mask" }, .{ "clipPath", "clip-path" } }) |names| {
         var deep: std.ArrayList(u8) = .empty;
         defer deep.deinit(gpa);
         try deep.appendSlice(gpa, head ++ "viewBox='0 0 9 9'>");

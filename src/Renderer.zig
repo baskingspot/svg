@@ -63,6 +63,10 @@ pub fn draw(
     var inner = target;
     inner.box = target.box.meet(Rect.around(ink.map(transform)) orelse return) orelse return;
     if (group.isPlain()) return self.children(group, transform, inner);
+    if (group.mask) |source| {
+        const shown = (source.ink() orelse return).map(transform);
+        inner.box = inner.box.meet(Rect.around(shown) orelse return) orelse return;
+    }
 
     var mask: ?Mask = null;
     defer if (mask) |*m| m.deinit(self.gpa);
@@ -77,6 +81,13 @@ pub fn draw(
             mask = try self.clipMask(clip, transform, box);
             break :pixels box;
         };
+    }
+    if (group.mask) |source| {
+        var other = try self.maskOf(source, transform, inner.box);
+        if (mask) |*m| {
+            defer other.deinit(self.gpa);
+            m.intersect(&other);
+        } else mask = other;
     }
     // A child that is alone cannot show through another one, and a mask without
     // partly covered pixels cuts all children alike.
@@ -223,6 +234,37 @@ fn clipMask(self: *Renderer, clip: *const Tree.Clip, transform: Transform, box: 
     return mask;
 }
 
+/// What a mask and those that it refers to show of a box, for children with this transform.
+fn maskOf(
+    self: *Renderer,
+    source: *const Tree.Mask,
+    transform: Transform,
+    box: Rect,
+) Error!Mask {
+    var result: Mask = .{ .box = box, .levels = try self.gpa.alloc(u8, box.area()) };
+    errdefer result.deinit(self.gpa);
+    @memset(result.levels, 255);
+    var it: ?*const Tree.Mask = source;
+    while (it) |mask| : (it = mask.mask) {
+        try self.spend(step + box.area());
+        {
+            var layer = try self.content(&mask.root, transform.multiply(mask.transform), box);
+            defer layer.deinit(self.gpa);
+            switch (mask.kind) {
+                inline else => |kind| for (result.levels, layer.pixels) |*level, pixel| {
+                    level.* = Layer.times(level.*, Layer.brightness(pixel, kind));
+                },
+            }
+        }
+        // Many regions reach far around, some too far for the rasterizer.
+        if (contains(&mask.region.root, transform, box)) continue;
+        var region = try self.clipMask(mask.region, transform, box);
+        defer region.deinit(self.gpa);
+        result.intersect(&region);
+    }
+    return result;
+}
+
 /// Show what the shapes in a group cover too.
 fn unite(self: *Renderer, group: *const Tree.Group, transform: Transform, mask: *Mask) Error!void {
     var it = group.first;
@@ -275,6 +317,23 @@ fn alignedBox(group: *const Tree.Group, transform: Transform) ?Rect {
     if (@abs(near.left - box.left) > slack or @abs(near.top - box.top) > slack or
         @abs(near.right - box.right) > slack or @abs(near.bottom - box.bottom) > slack) return null;
     return .around(near);
+}
+
+/// Whether a group that is one rectangle covers all of a box.
+fn contains(group: *const Tree.Group, transform: Transform, box: Rect) bool {
+    if (alignedBox(group, transform)) |region|
+        return if (region.meet(box)) |both| std.meta.eql(both, box) else false;
+    const inverse = transform.invert() orelse return false;
+    const pixels: Tree.Box = .{
+        .left = @floatFromInt(box.left),
+        .top = @floatFromInt(box.top),
+        .right = @floatFromInt(box.right),
+        .bottom = @floatFromInt(box.bottom),
+    };
+    const own = pixels.map(inverse);
+    const region = group.ink orelse return false;
+    return region.left <= own.left and region.top <= own.top and
+        region.right >= own.right and region.bottom >= own.bottom;
 }
 
 const Part = union(enum) { fill: raster.Rule, stroke: *const Tree.Stroke };

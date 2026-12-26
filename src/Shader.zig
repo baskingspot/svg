@@ -218,7 +218,7 @@ fn mapped(color: Color, comptime curve: fn (f32) f32) Color {
     return .{ curve(color[0]), curve(color[1]), curve(color[2]), color[3] };
 }
 
-fn toLinear(v: f32) f32 {
+pub fn toLinear(v: f32) f32 {
     return if (v <= 0.04045) v / 12.92 else math.pow(f32, (v + 0.055) / 1.055, 2.4);
 }
 

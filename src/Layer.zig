@@ -7,7 +7,8 @@ const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
 const Shader = @import("Shader.zig");
-const Box = @import("Tree.zig").Box;
+const Tree = @import("Tree.zig");
+const Box = Tree.Box;
 const value = @import("value.zig");
 
 const Layer = @This();
@@ -137,8 +138,28 @@ pub fn scale(levels: []u8, others: []const u8) void {
     for (levels, others) |*a, b| a.* = times(a.*, b);
 }
 
-fn times(a: u8, b: u8) u8 {
+pub fn times(a: u8, b: u8) u8 {
     return @intCast((@as(u32, a) * b + 127) / 255);
+}
+
+/// Levels of sRGB in linear light, from 0 to 1.
+const linear: [256]f32 = blk: {
+    @setEvalBranchQuota(100_000);
+    var table: [256]f32 = undefined;
+    for (&table, 0..) |*light, i| light.* = Shader.toLinear(@as(f32, @floatFromInt(i)) / 255);
+    break :blk table;
+};
+
+/// How much a mask with this pixel shows.
+pub fn brightness(pixel: Pixel, comptime kind: Tree.Mask.Kind) u8 {
+    if (kind == .alpha or pixel[3] == 0) return pixel[3];
+    var color: Shader.Color = @floatFromInt(@as(@Vector(4, u8), pixel));
+    if (kind == .linear_luminance) inline for (0..3) |i| {
+        const own = (@as(u32, pixel[i]) * 255 + pixel[3] / 2) / pixel[3];
+        color[i] = linear[own] * color[3];
+    };
+    const weights: Shader.Color = .{ 0.0722, 0.7152, 0.2126, 0 };
+    return @intFromFloat(@min(255, @round(@reduce(.Add, color * weights))));
 }
 
 /// Put a color over pixels where the mask shows it.

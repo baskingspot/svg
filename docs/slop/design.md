@@ -84,6 +84,23 @@ mixing between them in sRGB is within half a level, so drawing needs no powers.
 copy, but errors leave the caller's pixels alone, and there is one format to
 draw in.
 
+## Masks
+
+A mask becomes coverage, one byte per pixel, like a clip path. The two multiply,
+and the rules above then say whether the group needs a layer. Its content is
+drawn to a layer that is freed before the next mask in a chain, so only masks
+inside the content of others add up in memory.
+
+Masks can refer to each other in a circle, and one reference in it has to do
+nothing. Choosing the one that closes the circle while drawing would make the
+result depend on which mask is used first. [`circles`](../../src/circles.zig)
+instead follows the masks once in document order, as resvg does, and always
+leaves out the same one. Circles that also go through other definitions, such as
+patterns, are still cut where drawing meets them.
+
+resvg reuses a mask or clip path by its id alone, even in another viewport where
+its percentages mean something else. We compare the viewport too.
+
 ## Memory
 
 Everything uses the caller's allocator. `parse` allocates in arenas and `render`

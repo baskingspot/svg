@@ -64,6 +64,8 @@ pub const Key = enum {
     gradientUnits,
     height,
     href,
+    maskContentUnits,
+    maskUnits,
     offset,
     pathLength,
     points,
@@ -102,6 +104,7 @@ pub const Key = enum {
     @"marker-mid",
     @"marker-start",
     mask,
+    @"mask-type",
     opacity,
     overflow,
     @"paint-order",
@@ -238,7 +241,7 @@ pub fn parse(arena: Allocator, bytes: []const u8, limits: Limits) !Elements {
 }
 
 // The next element in the document that is not inside this one.
-fn after(start: *Element) ?*Element {
+pub fn after(start: *Element) ?*Element {
     var element = start;
     while (element.next == null) element = element.up orelse return null;
     return element.next;

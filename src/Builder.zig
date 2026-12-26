@@ -10,6 +10,7 @@ const Allocator = mem.Allocator;
 
 const raster = @import("raster");
 
+const circles = @import("circles.zig");
 const Document = @import("Document.zig");
 const Elements = @import("Elements.zig");
 const Element = Elements.Element;
@@ -43,6 +44,13 @@ deepest: usize = 0,
 scopes: std.AutoHashMapUnmanaged(*Element, *const Scope) = .empty,
 gradients: std.AutoHashMapUnmanaged(*Element, Server) = .empty,
 clips: std.AutoHashMapUnmanaged(*Element, Cached) = .empty,
+masks: std.AutoHashMapUnmanaged(*Element, struct {
+    view: [2]f64,
+    height: usize,
+    mask: ?*const Tree.Mask,
+}) = .empty,
+/// Found with the first mask.
+closing: ?circles.Closing = null,
 /// Room for the path being read.
 commands: std.ArrayList(raster.Command) = .empty,
 /// And for its dashes.
@@ -378,14 +386,15 @@ fn close(
         group.isolate = mem.eql(u8, scope.get(.isolation) orelse "", "isolate");
         if (scope.get(.@"mix-blend-mode")) |mode|
             if (!mem.eql(u8, mode, "normal")) self.unsupported.insert(.blend_mode);
-        if (self.linked(scope.get(.mask))) |mask|
-            if (mask.tag == .mask) self.unsupported.insert(.mask);
         if (scope.get(.filter)) |filter|
             if (!mem.eql(u8, filter, "none")) self.unsupported.insert(.filter);
     }
     // One that is not there does nothing, but a broken one hides the element.
     if (self.clipOf(scope, state)) |definition|
         group.clip = try self.clip(definition, state, group) orelse return;
+    if (!state.clipping) if (try self.maskOf(scope, state)) |definition| {
+        group.mask = try self.mask(definition, state, group) orelse return;
+    };
     if (group.isPlain() and group.transform.isIdentity()) return parent.group.adopt(group);
     if (group.first == null) return;
     const node = try self.arena.create(Tree.Node);
@@ -448,6 +457,88 @@ fn clip(self: *Builder, e: *Element, around: *const State, object: *Tree.Group) 
         .view = state.view,
         .height = self.deepest - self.depth,
         .clip = found,
+    });
+    return found;
+}
+
+fn maskOf(self: *Builder, scope: *const Scope, state: *const State) Error!?*Element {
+    const definition = self.linked(scope.get(.mask)) orelse return null;
+    // Elements outside of all definitions close no circle, even if a mask repeats them.
+    if (state.within != null) {
+        if (self.closing == null) self.closing = try circles.find(self.scratch, self.elements);
+        if (self.closing.?.contains(scope.element)) return null;
+    }
+    var it = state.within;
+    while (it) |around| : (it = around.up) if (around.element == definition) return null;
+    return definition;
+}
+
+/// Null if the mask is broken or lets nothing through.
+fn mask(
+    self: *Builder,
+    e: *Element,
+    around: *const State,
+    object: *Tree.Group,
+) Error!?*const Tree.Mask {
+    if (e.tag != .mask) return null;
+    try self.count(e.cost);
+    try self.enter();
+    defer self.depth -= 1;
+    const scope = try self.place(e);
+    const definition: Definition = .{ .element = e, .up = around.within };
+    const state: State = .{ .view = around.view, .within = &definition };
+    const region_boxed = !mem.eql(u8, e.get(.maskUnits) orelse "", "userSpaceOnUse");
+    const content_boxed = mem.eql(u8, e.get(.maskContentUnits) orelse "", "objectBoundingBox");
+    const next = try self.maskOf(scope, &state);
+    // Many shapes often share one.
+    const shared = !region_boxed and !content_boxed and next == null;
+    if (shared) if (self.masks.get(e)) |known| if (mem.eql(f64, &known.view, &state.view)) {
+        try self.reenter(known.height);
+        return known.mask;
+    };
+    const around_deepest = self.deepest;
+    self.deepest = self.depth;
+    defer self.deepest = @max(self.deepest, around_deepest);
+
+    var box: Box = undefined;
+    if (region_boxed or content_boxed) {
+        box = object.box() orelse return null;
+        if (!box.hasArea()) return null;
+    }
+    const units: State = if (region_boxed) .{ .view = .{ 1, 1 } } else state;
+    var x = self.lengthOf(scope, .x, &units) orelse -0.1 * units.view[0];
+    var y = self.lengthOf(scope, .y, &units) orelse -0.1 * units.view[1];
+    var width = self.lengthOf(scope, .width, &units) orelse 1.2 * units.view[0];
+    var height = self.lengthOf(scope, .height, &units) orelse 1.2 * units.view[1];
+    if (region_boxed) {
+        x = box.left + x * box.width();
+        y = box.top + y * box.height();
+        width *= box.width();
+        height *= box.height();
+    }
+    if (!isSize(width) or !isSize(height)) return null;
+    var result: Tree.Mask = .{
+        .region = try self.viewport(x, y, .{ width, height }),
+        .root = .{},
+    };
+    if (content_boxed) result.transform = box.transform();
+    if (next) |other| result.mask = try self.mask(other, &state, object) orelse return null;
+    if (mem.eql(u8, scope.get(.@"mask-type") orelse "", "alpha")) {
+        result.kind = .alpha;
+    } else if (scope.style.linear_light) result.kind = .linear_luminance;
+    var frame: Frame = .{};
+    try self.children(scope, &state, &frame);
+    frame.group.close();
+    result.root = frame.group;
+    var found: ?*Tree.Mask = null;
+    if (result.root.first != null) {
+        found = try self.arena.create(Tree.Mask);
+        found.?.* = result;
+    }
+    if (shared) try self.masks.put(self.scratch, e, .{
+        .view = state.view,
+        .height = self.deepest - self.depth,
+        .mask = found,
     });
     return found;
 }
