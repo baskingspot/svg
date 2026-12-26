@@ -33,8 +33,8 @@
     // internet connectivity.
     .dependencies = .{
         .raster = .{
-            .url = "git+https://github.com/baskingspot/raster#8d9d7c3273ee47da476f69ec2dfd3669d32fd4a2",
-            .hash = "raster-0.0.0-N6U0YF0EAgAZvILTnBSdPxvBL2BDwFLi0B-Bw3yt1d3K",
+            .url = "git+https://github.com/baskingspot/raster#60fd18b1992efdbb88272e6175afa344164ac162",
+            .hash = "raster-0.0.0-N6U0YFUOAgCe2WTtyrglvJ58F61OwtfY_HZlCq7-yQit",
         },
         // For the option `image`. It needs compress itself, so keep both at one version of that.
         .image = .{

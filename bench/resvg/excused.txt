@@ -9,8 +9,6 @@ painting/context/with-pattern-in-use.svg resvg's rounding puts some edges of the
 painting/marker/orient=auto-on-M-C-C-5.svg resvg rounds edges to a quarter of a pixel between two close strokes, and ours are exact.
 painting/mix-blend-mode/saturation.svg resvg cuts negative channels off where the standard pulls the color toward its gray.
 painting/paint-order/on-tspan.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
-painting/stroke/control-points-clamping-1.svg resvg ignores a short curve handle, and raster follows it on purpose.
-painting/stroke/line-as-curve-2.svg resvg ignores a short curve handle, and raster follows it on purpose.
 painting/stroke/linear-gradient-on-text.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
 painting/stroke/pattern-on-text.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
 painting/stroke/radial-gradient-on-text.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.

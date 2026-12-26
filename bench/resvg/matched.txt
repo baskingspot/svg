@@ -978,6 +978,7 @@ painting/stroke-width/default.svg
 painting/stroke-width/negative.svg
 painting/stroke-width/percentage.svg
 painting/stroke-width/zero.svg
+painting/stroke/control-points-clamping-1.svg
 painting/stroke/control-points-clamping-2.svg
 painting/stroke/currentColor-without-a-parent.svg
 painting/stroke/funcIRI-to-unsupported-element.svg
@@ -986,6 +987,7 @@ painting/stroke/gradient-with-objectBoundingBox-on-path-without-a-bbox-1.svg
 painting/stroke/gradient-with-objectBoundingBox-on-path-without-a-bbox-2.svg
 painting/stroke/gradient-with-objectBoundingBox-on-shape-without-a-bbox.svg
 painting/stroke/line-as-curve-1.svg
+painting/stroke/line-as-curve-2.svg
 painting/stroke/linear-gradient.svg
 painting/stroke/named-color.svg
 painting/stroke/none.svg
