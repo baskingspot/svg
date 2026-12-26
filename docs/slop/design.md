@@ -91,15 +91,53 @@ and the rules above then say whether the group needs a layer. Its content is
 drawn to a layer that is freed before the next mask in a chain, so only masks
 inside the content of others add up in memory.
 
-Masks can refer to each other in a circle, and one reference in it has to do
-nothing. Choosing the one that closes the circle while drawing would make the
-result depend on which mask is used first. [`circles`](../../src/circles.zig)
-instead follows the masks once in document order, as resvg does, and always
-leaves out the same one. Circles that also go through other definitions, such as
-patterns, are still cut where drawing meets them.
-
 resvg reuses a mask or clip path by its id alone, even in another viewport where
 its percentages mean something else. We compare the viewport too.
+
+## Circles
+
+Masks, patterns, markers and clip paths can refer to each other in a circle, and
+one reference in it has to do nothing. Choosing the one that closes the circle
+while drawing would make the result depend on which definition is used first.
+[`Cycles`](../../src/Cycles.zig) instead follows all definitions once in document
+order, as resvg does, and always leaves out the same one. It records pairs of
+definitions and not elements, because which ones are open depends only on where
+the search is, not on the element that refers to the next. `Builder.isCircular`
+answers for the definition in `State.within`. The search starts with the first
+reference from inside a definition, so most files never pay for it.
+The search leaves out filters. `feImage` refers to elements that also draw on
+their own, and resvg takes the filter from them there too, so a pair of
+definitions cannot say which reference to leave out. FilterBuilder keeps a set of
+those elements. Any other circle through a filter, and a clip path in a clip
+path, is cut where drawing meets it.
+
+## Markers
+
+A marker becomes one group per vertex. The groups share their children, so a long
+path costs one read of the marker, but each one counts as if it were read again,
+since drawing visits it again. Only a gradient or pattern that the marker takes
+from the path forces a new copy per vertex, because it stays in place while the
+marker moves. The clip path of a marker goes away when its content fits.
+
+[`vertices`](../../src/vertices.zig) finds the directions of a path in a fixed
+number of passes and keeps them for the next reference to the same path.
+
+## Patterns
+
+[`Tile`](../../src/Tile.zig) draws one tile to a layer and takes each pixel from
+there, as resvg does. The tile has a whole number of pixels per side, so that
+copies meet without a seam. Drawing the content again for each copy would be
+sharper when tiles are turned, but a small tile would repeat it millions of times.
+A tile below half a pixel draws nothing.
+
+Where the pixels of the tile are as large as those of the canvas and nothing is
+turned, the nearest one counts, which keeps edges sharp. Otherwise we mix 16 of
+them with the filter that resvg uses. A tile larger than what shows of it is only
+drawn in part, so its size does not matter for memory. Tiles have at most about
+2,000 pixels per side, and larger ones get coarser.
+
+A pattern does not pass `context-fill` on to its content, because its tile does
+not depend on who uses it. resvg passes on what its first user has.
 
 ## Blending
 
@@ -133,8 +171,9 @@ A definition that is kept for the next reference also keeps how deep it goes, si
 `limits.depth` bounds the stack that drawing needs as well as that of reading.
 Selectors have a budget of their own, one unit per comparison and byte.
 
-`render` counts pixels, edges, and visits to nodes, and blended pixels four times. Its default grows with the
-image, because so does the work of a normal file.
+`render` counts pixels, edges, and visits to nodes. Blended pixels count four
+times, and those from a tile 4 or 16 times, about as long as they take. Its
+default grows with the image, because so does the work of a normal file.
 
 Layers inside each other add up, so 255 nested groups with an opacity could ask
 for 4 GiB. [`Memory`](../../src/Memory.zig) therefore bounds what `render` has

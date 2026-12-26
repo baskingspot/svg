@@ -14,6 +14,7 @@ const Layer = @import("Layer.zig");
 const Mask = Layer.Mask;
 const Rect = Layer.Rect;
 const Shader = @import("Shader.zig");
+const Tile = @import("Tile.zig");
 const Transform = @import("Transform.zig");
 const Tree = @import("Tree.zig");
 
@@ -334,7 +335,7 @@ fn fillBox(path: *const Tree.Path, transform: Transform) ?Rect {
     return if (path.hull.hasArea()) .around(path.hull.map(transform)) else null;
 }
 
-/// Show paint where the shape is. Patterns join gradients here.
+/// Show paint where the shape is.
 fn paint(
     self: *Renderer,
     source: Tree.Paint,
@@ -345,10 +346,23 @@ fn paint(
 ) Error!void {
     const opacity = own_opacity * target.opacity;
     const shader: ?Shader = switch (source) {
-        .color => null,
+        .color, .pattern => null,
         .gradient => |gradient| Shader.init(gradient, transform) orelse return,
     };
     const box = shape.box;
+    var tile: ?Tile = null;
+    defer if (tile) |*t| t.deinit(self.gpa);
+    if (source == .pattern) {
+        // The levels of the shape are still needed.
+        const levels = self.levels;
+        self.levels = .empty;
+        defer {
+            self.levels.deinit(self.gpa);
+            self.levels = levels;
+        }
+        tile = try self.drawTile(source.pattern, transform, box) orelse return;
+        try self.spend(box.area() * tile.?.cost());
+    }
     const width = box.width();
     try self.spend(box.area());
     var y = box.top;
@@ -356,14 +370,16 @@ fn paint(
         const levels = shape.row(y, box.left, width);
         if (target.mask) |mask| Layer.scale(levels, mask.row(y, box.left, width));
         const pixels = target.layer.row(y, box.left, width);
-        if (shader) |*s| {
+        if (source != .color) {
             var colors: [64]Shader.Color = undefined;
             var x: usize = 0;
             while (x < width) {
                 const count = @min(colors.len, width - x);
                 defer x += count;
                 if (std.mem.allEqual(u8, levels[x..][0..count], 0)) continue;
-                s.row(box.left + @as(i32, @intCast(x)), y, colors[0..count]);
+                const left = box.left + @as(i32, @intCast(x));
+                if (shader) |*s| s.row(left, y, colors[0..count]);
+                if (tile) |*t| t.row(left, y, colors[0..count]);
                 Layer.blendEach(
                     pixels[x..][0..count],
                     levels[x..][0..count],
@@ -373,6 +389,28 @@ fn paint(
             }
         } else Layer.blend(pixels, levels, source.color, opacity);
     }
+}
+
+/// Draw a tile of a pattern, or the part of it that shows in a box.
+fn drawTile(
+    self: *Renderer,
+    pattern: *const Tree.Pattern,
+    transform: Transform,
+    box: Rect,
+) Error!?Tile {
+    const plan = Tile.Plan.init(pattern, transform, box) orelse return null;
+    try self.spend(plan.box.area());
+    var layer: Layer = try .init(self.gpa, plan.box);
+    errdefer layer.deinit(self.gpa);
+    const far = self.far;
+    defer self.far = far;
+    self.far = far.join(plan.box);
+    // The part may go on in the tile to the right and in the one below.
+    for (0..2) |down| for (0..2) |right| {
+        const cell = plan.cell(right, down) orelse continue;
+        try self.draw(&pattern.root, cell.transform, .{ .layer = &layer, .box = cell.box });
+    };
+    return .{ .plan = plan, .layer = layer };
 }
 
 /// What a clip path shows of a box, for children with this transform.
@@ -507,6 +545,12 @@ fn cover(
     var own = transform;
     own.e -= @floatFromInt(box.left);
     own.f -= @floatFromInt(box.top);
+    if (!path.smooth) {
+        // Edges through the centers of pixels count as just past them, by more
+        // than the distance between two samples of the rasterizer.
+        own.e += 3.0 / 64.0;
+        own.f += 3.0 / 64.0;
+    }
     // Even the smallest path takes as long as some pixels.
     try self.spend(64 + box.area() + path.commands.len);
     try self.place(path.commands, own, part == .fill);

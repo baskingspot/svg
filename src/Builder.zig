@@ -10,7 +10,7 @@ const Allocator = mem.Allocator;
 
 const raster = @import("raster");
 
-const mask_circles = @import("circles.zig");
+const Cycles = @import("Cycles.zig");
 const Document = @import("Document.zig");
 const Elements = @import("Elements.zig");
 const Element = Elements.Element;
@@ -24,6 +24,7 @@ const Transform = @import("Transform.zig");
 const Tree = @import("Tree.zig");
 const Box = Tree.Box;
 const value = @import("value.zig");
+const vertices = @import("vertices.zig");
 
 const Builder = @This();
 
@@ -51,10 +52,11 @@ masks: std.AutoHashMapUnmanaged(*Element, struct {
     height: usize,
     mask: ?*const Tree.Mask,
 }) = .empty,
-/// Found with the first mask.
-closing: ?mask_circles.Closing = null,
 /// Elements whose own filter shows them again. They go without it.
 circles: std.AutoHashMapUnmanaged(*Element, void) = .empty,
+cycles: Cycles = .{},
+/// Of paths with markers, by their commands.
+corners: std.AutoHashMapUnmanaged([*]const raster.Command, []const vertices.Vertex) = .empty,
 /// Room for the path being read.
 commands: std.ArrayList(raster.Command) = .empty,
 /// And for its dashes.
@@ -112,10 +114,13 @@ const Style = struct {
     dashes: ?struct { text: []const u8, font_size: f64 } = null,
     dash_offset: value.Length = .{ .number = 0 },
     stroke_first: bool = false,
+    /// How many of fill and stroke come before the markers.
+    markers_after: usize = 2,
     visible: bool = true,
     smooth: bool = true,
     linear_light: bool = false,
-    marked: bool = false,
+    /// At the start, in the middle and at the end.
+    markers: [3]?*Element = @splat(null),
 
     fn init(self: *const Builder, element: *const Element, inherited: ?*const Style) Style {
         const initial: Style = .{
@@ -160,6 +165,7 @@ const Style = struct {
                     const order = value.paintOrder(text);
                     style.stroke_first = mem.findScalar(value.Layer, &order, .stroke).? <
                         mem.findScalar(value.Layer, &order, .fill).?;
+                    style.markers_after = mem.findScalar(value.Layer, &order, .markers).?;
                 },
                 .visibility => style.visible = !isOneOf(text, &.{ "hidden", "collapse" }),
                 .@"shape-rendering" => style.smooth = !isOneOf(
@@ -167,10 +173,9 @@ const Style = struct {
                     &.{ "optimizeSpeed", "crispEdges" },
                 ),
                 .@"color-interpolation" => style.linear_light = mem.eql(u8, text, "linearRGB"),
-                .@"marker-start", .@"marker-mid", .@"marker-end" => {
-                    const id = value.url(text) orelse continue;
-                    if (self.elements.ids.get(id) != null) style.marked = true;
-                },
+                .@"marker-start" => style.markers[0] = self.linked(text),
+                .@"marker-mid" => style.markers[1] = self.linked(text),
+                .@"marker-end" => style.markers[2] = self.linked(text),
                 else => {},
             }
         }
@@ -198,6 +203,7 @@ pub const State = struct {
     within: ?*const Definition = null,
 };
 
+/// For a pattern, the element is the one that its content comes from.
 pub const Definition = struct { element: *const Element, up: ?*const Definition };
 
 /// The element around content that may take its paint.
@@ -205,9 +211,16 @@ pub const Context = struct {
     scope: *const Scope,
     state: *const State,
     transform: Transform,
-    /// Gradients that fill the element's box, which only its content decides.
+    /// The element itself if its markers take the paint, and its box once
+    /// something asked for it.
+    path: ?*const Tree.Path = null,
+    box: ??Box = null,
+    /// Whether a gradient or pattern depends on where the content is.
+    placed: bool = false,
+    /// Gradients and patterns in units of the element's box, which only its
+    /// content decides, and the transform from the element to the path.
     late: std.ArrayList(struct {
-        gradient: *Shader.Gradient,
+        server: Server,
         transform: Transform,
         path: *Tree.Path,
         use: path.Use,
@@ -405,7 +418,7 @@ fn close(
     parent.group.append(node);
 }
 
-fn linked(self: *const Builder, text: ?[]const u8) ?*Element {
+pub fn linked(self: *const Builder, text: ?[]const u8) ?*Element {
     return self.elements.ids.get(value.url(text orelse return null) orelse return null);
 }
 
@@ -466,14 +479,7 @@ fn clip(self: *Builder, e: *Element, around: *const State, object: *Tree.Group) 
 
 fn maskOf(self: *Builder, scope: *const Scope, state: *const State) Error!?*Element {
     const definition = self.linked(scope.get(.mask)) orelse return null;
-    // Elements outside of all definitions close no circle, even if a mask repeats them.
-    if (state.within != null) {
-        if (self.closing == null) self.closing = try mask_circles.find(self.scratch, self.elements);
-        if (self.closing.?.contains(scope.element)) return null;
-    }
-    var it = state.within;
-    while (it) |around| : (it = around.up) if (around.element == definition) return null;
-    return definition;
+    return if (try self.isCircular(state, definition)) null else definition;
 }
 
 /// Null if the mask is broken or lets nothing through.
@@ -570,11 +576,14 @@ pub fn place(self: *Builder, e: *Element) Error!*const Scope {
 
 // References and viewports.
 
+pub fn useTarget(self: *const Builder, scope: *const Scope) ?*Element {
+    const link = value.href(scope.element.get(.href) orelse return null) orelse return null;
+    const target = self.elements.ids.get(link) orelse return null;
+    return if (scope.isWithin(target)) null else target;
+}
+
 fn useElement(self: *Builder, scope: *const Scope, state: *const State, parent: *Frame) Error!void {
-    const target = self.elements.ids.get(
-        value.href(scope.element.get(.href) orelse return) orelse return,
-    ) orelse return;
-    if (scope.isWithin(target)) return;
+    const target = self.useTarget(scope) orelse return;
     var inner = state.*;
     inner.use_size = .{ null, null };
     const x = self.lengthOf(scope, .x, state) orelse 0;
@@ -721,30 +730,164 @@ fn shape(self: *Builder, scope: *const Scope, state: *const State, frame: *Frame
     const p = &node.content.path;
     p.smooth = style.smooth;
     p.stroke_first = style.stroke_first;
-    frame.group.append(node);
     if (state.clipping) {
+        frame.group.append(node);
         p.fill = .{ .paint = .{ .color = black }, .rule = style.clip_rule };
         return;
     }
-    if (!style.visible) return;
-    const mark: Mark = .{ .path = p, .transform = frame.transform };
-    if (try self.paint(scope, state, mark, .fill)) |found| p.fill = .{
+    if (!style.visible) return frame.group.append(node);
+    var filled = p;
+    var stroked = p;
+    const marked = !mem.allEqual(?*Element, &style.markers, null);
+    if (marked and style.markers_after == 0) try self.markers(scope, state, p, frame);
+    frame.group.append(node);
+    if (marked and style.markers_after == 1) {
+        try self.markers(scope, state, p, frame);
+        const other = try self.pathNode(commands, hull);
+        other.content.path.smooth = style.smooth;
+        frame.group.append(other);
+        (if (style.stroke_first) &filled else &stroked).* = &other.content.path;
+    }
+    if (marked and style.markers_after == 2) try self.markers(scope, state, p, frame);
+    const fill_mark: Mark = .{ .path = filled, .transform = frame.transform };
+    if (try self.paint(scope, state, fill_mark, .fill)) |found| filled.fill = .{
         .paint = found,
         .opacity = style.fill_opacity,
         .rule = style.fill_rule,
     };
     if (try self.stroke(scope, state, commands)) |pen| {
-        p.stroke = pen;
-        p.stroke = if (try self.paint(scope, state, mark, .stroke)) |found| blk: {
+        const stroke_mark: Mark = .{ .path = stroked, .transform = frame.transform };
+        stroked.stroke = if (try self.paint(scope, state, stroke_mark, .stroke)) |found| blk: {
             var result = pen;
             result.paint = found;
             break :blk result;
         } else null;
     }
-    if (style.marked) self.unsupported.insert(.marker);
     if (scope.get(.@"vector-effect")) |effect|
-        if (p.stroke != null and !mem.eql(u8, effect, "none"))
+        if (stroked.stroke != null and !mem.eql(u8, effect, "none"))
             self.unsupported.insert(.vector_effect);
+}
+
+/// Add the markers of a path. The path only needs to have an outline yet.
+fn markers(
+    self: *Builder,
+    scope: *const Scope,
+    state: *const State,
+    p: *const Tree.Path,
+    frame: *Frame,
+) Error!void {
+    const all = self.corners.get(p.commands.ptr) orelse blk: {
+        const found = try vertices.find(self.scratch, p.commands);
+        try self.corners.put(self.scratch, p.commands.ptr, found);
+        break :blk found;
+    };
+    var context: Context = .{
+        .scope = scope,
+        .state = state,
+        .transform = frame.transform,
+        .path = p,
+    };
+    var inner = state.*;
+    inner.use_size = .{ null, null };
+    inner.context = &context;
+    for (scope.style.markers, [_][]const vertices.Vertex{
+        all[0..1],
+        all[1 .. all.len - 1],
+        all[all.len - 1 ..],
+    }, 0..) |found, places, i| {
+        const e = found orelse continue;
+        if (e.tag != .marker or try self.isCircular(state, e)) continue;
+        try self.marker(e, &inner, places, i == 0, frame);
+    }
+}
+
+fn marker(
+    self: *Builder,
+    e: *Element,
+    around: *const State,
+    places: []const vertices.Vertex,
+    is_start: bool,
+    frame: *Frame,
+) Error!void {
+    try self.enter();
+    defer self.depth -= 1;
+    const context = around.context.?;
+    const scope = try self.place(e);
+    const definition: Definition = .{ .element = e, .up = around.within };
+    var state = around.*;
+    state.within = &definition;
+    // Without a stroke, its width still counts.
+    const scale = if (mem.eql(u8, e.get(.markerUnits) orelse "", "userSpaceOnUse"))
+        1
+    else
+        resolve(context.scope.style.stroke_width, .@"stroke-width", state.view);
+    const width = self.lengthOf(scope, .markerWidth, &state) orelse 3;
+    const height = self.lengthOf(scope, .markerHeight, &state) orelse 3;
+    if (!isSize(scale) or !isSize(width) or !isSize(height)) return;
+    const view = viewTransform(e, .{ width, height });
+    const offset: Transform = .{
+        .e = -(self.lengthOf(scope, .refX, &state) orelse 0),
+        .f = -(self.lengthOf(scope, .refY, &state) orelse 0),
+    };
+    const orient = e.get(.orient) orelse "";
+    const is_reversed = is_start and mem.eql(u8, orient, "auto-start-reverse");
+    const angle: ?f64 = if (isOneOf(orient, &.{ "auto", "auto-start-reverse" }))
+        null
+    else
+        math.degreesToRadians(@rem(value.angle(orient) orelse 0, 360));
+    const shown = if (hidesOverflow(scope)) (Box{
+        .left = 0,
+        .top = 0,
+        .right = width,
+        .bottom = height,
+    }).map(view.invert() orelse return) else null;
+
+    // All look the same, unless they show a part of a gradient or pattern.
+    var shared: ?Tree.Group = null;
+    var cost: usize = 0;
+    for (places) |vertex| {
+        if (!vertex.is_marked) continue;
+        const own = angle orelse if (is_reversed) vertex.angle + math.pi else vertex.angle;
+        const transform = (Transform{ .e = vertex.at[0], .f = vertex.at[1] })
+            .multiply(if (own == 0) .{} else .{
+                .a = @cos(own),
+                .b = @sin(own),
+                .c = -@sin(own),
+                .d = @cos(own),
+            })
+            .multiply(.{ .a = view.a * scale, .d = view.d * scale })
+            .multiply(offset);
+        var inner = within(frame, transform);
+        if (shared) |group| {
+            inner.group = group;
+            inner.group.transform = transform;
+            try self.count(cost);
+        } else {
+            const before = self.nodes;
+            context.placed = false;
+            try self.children(scope, &state, &inner);
+            if (inner.group.first == null) return;
+            inner.group.close();
+            if (shown) |box| if (inner.group.ink) |ink| if (!std.meta.eql(box, box.join(ink))) {
+                inner.group.clip = try self.viewport(
+                    box.left,
+                    box.top,
+                    .{ box.width(), box.height() },
+                );
+            };
+            if (!context.placed) shared = inner.group;
+            cost = self.nodes - before;
+        }
+        const node = try self.arena.create(Tree.Node);
+        node.* = .{ .content = .{ .group = inner.group } };
+        frame.group.append(node);
+    }
+}
+
+// Unlike a viewport, a marker does so only for these values.
+fn hidesOverflow(scope: *const Scope) bool {
+    const text = scope.get(.overflow) orelse return !scope.element.has(.overflow);
+    return isOneOf(text, &.{ "hidden", "scroll" });
 }
 
 fn pathNode(self: *Builder, commands: []const raster.Command, hull: Box) Error!*Tree.Node {
@@ -907,6 +1050,9 @@ fn paint(
                 source = next.scope;
                 around = next.state;
                 kind = if (own == .context_fill) .fill else .stroke;
+                const width = source.style.stroke_width;
+                if (kind == .stroke and !isSize(resolve(width, .@"stroke-width", around.view)))
+                    return null;
             },
             else => break own,
         }
@@ -926,38 +1072,85 @@ fn paint(
     const e = self.elements.ids.get(server.id) orelse return fallback;
     switch (e.tag) {
         .linearGradient, .radialGradient => {},
-        .pattern => {
-            self.unsupported.insert(.pattern);
-            return null;
-        },
+        .pattern => if (try self.isCircular(around, e)) return null,
         else => return null,
     }
-    const gradient = switch ((try self.gradientOf(e, around)).result) {
+    const own = try self.gradientOf(e, around);
+    const boxed = switch (own.result) {
         .none => return fallback,
         .color => |color| return .{ .color = color },
-        .gradient => |gradient| gradient,
+        .gradient => |gradient| gradient.boxed,
+        .pattern => |pattern| pattern.boxed or pattern.content_boxed,
     };
-    const result = try self.arena.create(Shader.Gradient);
-    result.* = gradient.shared;
+    var transform: Transform = .{};
+    var known: ??Box = null;
     if (context) |c| {
         // Undo what lies between the context and the path.
         const inverse = c.transform.invert() orelse return null;
-        const back = inverse.multiply(mark.transform).invert() orelse return null;
-        if (gradient.boxed) {
+        transform = inverse.multiply(mark.transform).invert() orelse return null;
+        c.placed = true;
+        known = c.box;
+        const around_path = c.path orelse {
+            if (!boxed) {
+                const ready = try self.painted(own, null, transform);
+                return ready;
+            }
             try c.late.append(self.scratch, .{
-                .gradient = result,
-                .transform = back,
+                .server = own,
+                .transform = transform,
                 .path = mark.path,
                 .use = use,
             });
-        } else result.transform = back.multiply(result.transform);
-    } else if (gradient.boxed) {
-        // A line has no box to fill.
-        const box = if (mark.path.hull.hasArea()) outline.box(mark.path.commands, .tight) else null;
-        if (box == null or !box.?.hasArea()) return fallback;
-        result.transform = box.?.transform().multiply(result.transform);
+            // Something for finish to replace.
+            return .{ .color = black };
+        };
+        if (boxed and known == null) known = areaOf(around_path);
+        c.box = known;
     }
-    return .{ .gradient = result };
+    const box = if (boxed) known orelse areaOf(mark.path) else null;
+    if (!boxed or box != null) {
+        const ready = try self.painted(own, box, transform);
+        return ready;
+    }
+    return if (own.result == .pattern and !own.result.pattern.boxed) null else fallback;
+}
+
+// A line has no box to fill.
+fn areaOf(p: *const Tree.Path) ?Box {
+    if (!p.hull.hasArea()) return null;
+    const box = outline.box(p.commands, .tight) orelse return null;
+    return if (box.hasArea()) box else null;
+}
+
+/// A gradient or pattern in the units of a path. Those that need the box of
+/// what they fill get it, and the transform leads from there to the path.
+fn painted(self: *Builder, server: Server, box: ?Box, transform: Transform) Error!Tree.Paint {
+    switch (server.result) {
+        .none, .color => unreachable,
+        .gradient => |gradient| {
+            const result = try self.arena.create(Shader.Gradient);
+            result.* = gradient.shared;
+            if (gradient.boxed) result.transform = box.?.transform().multiply(result.transform);
+            result.transform = transform.multiply(result.transform);
+            return .{ .gradient = result };
+        },
+        .pattern => |pattern| {
+            const area = if (pattern.boxed) pattern.area.map(box.?.transform()) else pattern.area;
+            const result = try self.arena.create(Tree.Pattern);
+            result.* = .{
+                .root = pattern.content,
+                .width = area.width(),
+                .height = area.height(),
+                .transform = transform.multiply(pattern.transform)
+                    .multiply(.{ .e = area.left, .f = area.top }),
+            };
+            if (pattern.view) |view| {
+                result.root.transform = fit(view, pattern.aspect, area.width(), area.height());
+            } else if (pattern.content_boxed)
+                result.root.transform = .{ .a = box.?.width(), .d = box.?.height() };
+            return .{ .pattern = result };
+        },
+    }
 }
 
 /// Now that the element around is complete, its box is known.
@@ -966,17 +1159,28 @@ fn finish(self: *Builder, context: *Context, group: *Tree.Group) Error!void {
     if (context.late.items.len == 0) return;
     const box = group.box();
     for (context.late.items) |late| {
-        if (box != null and box.?.hasArea()) {
-            late.gradient.transform = late.transform
-                .multiply(box.?.transform()).multiply(late.gradient.transform);
-        } else if (late.use == .fill) {
-            late.path.fill = null;
-        } else late.path.stroke = null;
+        const found = if (box != null and box.?.hasArea())
+            try self.painted(late.server, box, late.transform)
+        else
+            null;
+        switch (late.use) {
+            .fill => if (found) |paint_| {
+                late.path.fill.?.paint = paint_;
+            } else {
+                late.path.fill = null;
+            },
+            .stroke => if (found) |paint_| {
+                late.path.stroke.?.paint = paint_;
+            } else {
+                late.path.stroke = null;
+            },
+        }
     }
 }
 
 const Server = struct {
     view: [2]f64,
+    height: usize,
     result: union(enum) {
         none,
         color: value.Color,
@@ -985,13 +1189,42 @@ const Server = struct {
             /// Whether its units are those of the box that it fills.
             boxed: bool,
         },
+        pattern: *const Tiles,
     },
+};
+
+/// What all that a pattern fills shares.
+const Tiles = struct {
+    content: Tree.Group,
+    /// The tile that the others repeat.
+    area: Box,
+    /// Whether the area is in units of the box that the pattern fills.
+    boxed: bool,
+    /// The same for the content. A view box replaces its units.
+    content_boxed: bool,
+    view: ?value.ViewBox,
+    aspect: value.AspectRatio,
+    transform: Transform,
 };
 
 fn gradientOf(self: *Builder, e: *Element, state: *const State) Error!Server {
     if (self.gradients.get(e)) |known|
-        if (mem.eql(f64, &known.view, &state.view)) return known;
-    const server: Server = .{ .view = state.view, .result = try self.readGradient(e, state) };
+        if (mem.eql(f64, &known.view, &state.view)) {
+            try self.reenter(known.height);
+            return known;
+        };
+    const around_deepest = self.deepest;
+    self.deepest = self.depth;
+    defer self.deepest = @max(self.deepest, around_deepest);
+    const result = if (e.tag == .pattern)
+        try self.readPattern(e, state)
+    else
+        try self.readGradient(e, state);
+    const server: Server = .{
+        .view = state.view,
+        .height = self.deepest - self.depth,
+        .result = result,
+    };
     try self.gradients.put(self.scratch, e, server);
     return server;
 }
@@ -1063,7 +1296,80 @@ fn readGradient(
     return .{ .gradient = .{ .shared = shared, .boxed = boxed } };
 }
 
-/// The attributes for the line of a gradient.
+fn readPattern(
+    self: *Builder,
+    e: *Element,
+    state: *const State,
+) Error!@FieldType(Server, "result") {
+    var buffer: [64]*Element = undefined;
+    var chain = try self.templates(e, &buffer);
+    for (chain, 0..) |link, i| if (link.tag != .pattern) {
+        chain = chain[0..i];
+        break;
+    };
+    const source = for (chain) |link| {
+        if (link.hasContent()) break link;
+    } else return .none;
+    const units = attributeOf(chain, .patternUnits, isUnits) orelse "";
+    const content_units = attributeOf(chain, .patternContentUnits, isUnits) orelse "";
+    var tiles: Tiles = .{
+        .content = undefined,
+        .area = undefined,
+        .boxed = !mem.eql(u8, units, "userSpaceOnUse"),
+        .content_boxed = mem.eql(u8, content_units, "objectBoundingBox"),
+        .view = for (chain) |link| {
+            if (link.has(.viewBox) and value.viewBox(link.get(.viewBox).?) != null)
+                break viewBox(link);
+        } else null,
+        .aspect = for (chain) |link| {
+            if (value.aspectRatio(link.get(.preserveAspectRatio) orelse continue)) |aspect|
+                break aspect;
+        } else .{},
+        .transform = .{},
+    };
+    const sides: Line = .{
+        .builder = self,
+        .chain = chain,
+        .view = state.view,
+        .boxed = tiles.boxed,
+    };
+    const width = (try sides.at(.width, 0)).?;
+    const height = (try sides.at(.height, 0)).?;
+    if (!isSize(width) or !isSize(height)) return .none;
+    const x = (try sides.at(.x, 0)).?;
+    const y = (try sides.at(.y, 0)).?;
+    tiles.area = .{ .left = x, .top = y, .right = x + width, .bottom = y + height };
+    for (chain) |link| if (value.transform(link.get(.patternTransform) orelse continue) != null) {
+        tiles.transform = self.transformOf(try self.place(link), .patternTransform, state);
+        break;
+    };
+
+    try self.enter();
+    defer self.depth -= 1;
+    const definition: Definition = .{ .element = source, .up = state.within };
+    const inner: State = .{ .view = state.view, .within = &definition };
+    var frame: Frame = .{};
+    try self.children(try self.place(source), &inner, &frame);
+    if (frame.group.first == null) return .none;
+    frame.group.close();
+    tiles.content = frame.group;
+    const result = try self.scratch.create(Tiles);
+    result.* = tiles;
+    return .{ .pattern = result };
+}
+
+/// Whether a reference from what is being drawn starts a circle. It does nothing then.
+pub fn isCircular(self: *Builder, state: *const State, target: *Element) Error!bool {
+    const around = state.within orelse return false;
+    if (try self.cycles.has(self, around.element, target)) return true;
+    // Circles through a filter end here, because the search does not follow filters.
+    const content = try Cycles.contentOf(self, target);
+    var it: ?*const Definition = around;
+    while (it) |definition| : (it = definition.up) if (definition.element == content) return true;
+    return false;
+}
+
+/// The attributes for the line of a gradient, or for the sides of a tile.
 pub const Line = struct {
     builder: *Builder,
     chain: []const *Element,
@@ -1250,8 +1556,8 @@ pub fn absolute(length: value.Length, font_size: f64) value.Length {
 pub fn resolve(length: value.Length, key: Key, view: [2]f64) f64 {
     if (length.unit != .percent) return length.number;
     const all = switch (key) {
-        .cx, .fx, .rx, .width, .x, .x1, .x2 => view[0],
-        .cy, .fy, .ry, .height, .y, .y1, .y2 => view[1],
+        .cx, .fx, .markerWidth, .refX, .rx, .width, .x, .x1, .x2 => view[0],
+        .cy, .fy, .markerHeight, .refY, .ry, .height, .y, .y1, .y2 => view[1],
         else => math.hypot(view[0], view[1]) / math.sqrt2,
     };
     return length.number * all / 100;

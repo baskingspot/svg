@@ -27,8 +27,6 @@ unsupported: Features,
 pub const Feature = enum {
     foreign_object,
     image,
-    marker,
-    pattern,
     text,
     vector_effect,
 };
@@ -308,6 +306,32 @@ test "a circle of masks opens at the same reference from wherever it is entered"
     , 2, &.{ 0x27000000, 0xb6000000 });
 }
 
+test "a pattern repeats its tile from the corner of its area, in either kind of units" {
+    try expectPixels(
+        \\viewBox='0 0 6 2'>
+        \\<pattern id='a' patternUnits='userSpaceOnUse' x='1' width='3' height='1'>
+        \\<rect width='1' height='1' fill='red'/></pattern>
+        \\<pattern id='b' href='#a' patternUnits='objectBoundingBox' x='0' width='.5' height='1'
+        \\viewBox='-1 0 3 1'/>
+        \\<rect width='6' height='1' fill='url(#a)'/>
+        \\<rect y='1' width='6' height='1' fill='url(#b)'/>
+    , 6, &.{
+        0, 0xffff0000, 0, 0, 0xffff0000, 0,
+        0, 0xffff0000, 0, 0, 0xffff0000, 0,
+    });
+}
+
+test "markers turn with the path, stay within their size and take its paint" {
+    try expectPixels(
+        \\viewBox='0 0 3 2'>
+        \\<marker id='m' markerUnits='userSpaceOnUse' markerWidth='1' markerHeight='1'
+        \\orient='auto'>
+        \\<rect width='9' height='9' fill='context-fill'/></marker>
+        \\<path d='M0 0H2V1' fill='red' fill-opacity='0' marker-start='url(#m)'
+        \\marker-end='url(#m)'/>
+    , 3, &.{ 0xffff0000, 0, 0, 0, 0xffff0000, 0 });
+}
+
 test "blending reaches through plain groups and stops at those that are drawn on their own" {
     try expectPixels(
         \\viewBox='0 0 3 1' fill='blue'><style>.m{mix-blend-mode:multiply}</style>
@@ -394,6 +418,9 @@ const everything = head ++
     \\<feMerge><feMergeNode/></feMerge><feComponentTransfer><feFuncR type='table'
     \\tableValues='0 1'/></feComponentTransfer></filter>
     \\<rect width='5' height='5' transform='rotate(9)' filter='url(#f) blur(1px)'/>
+    \\<marker id='k'><path d='M0 0h1v1' fill='context-fill'/></marker>
+    \\<pattern id='p' width='.5' height='.5'><use href='#r'/><path d='M0 0h1' stroke='url(#p)'/>
+    \\</pattern><path d='M1 1h4v4' fill='url(#p)' marker-mid='url(#k)'/>
     \\<text>a</text></svg>
 ;
 
@@ -437,12 +464,17 @@ test "a small file cannot ask for endless work" {
     }));
 
     // Every definition here knows the one it needs already, but drawing nests them all.
-    inline for (.{ .{ "mask", "mask" }, .{ "clipPath", "clip-path" } }) |names| {
+    inline for (.{
+        .{ "mask", "mask" },
+        .{ "clipPath", "clip-path" },
+        .{ "pattern", "fill" },
+    }) |names| {
         var deep: std.ArrayList(u8) = .empty;
         defer deep.deinit(gpa);
         try deep.appendSlice(gpa, head ++ "viewBox='0 0 9 9'>");
         for (0..300) |i| try deep.print(gpa, "<" ++ names[0] ++
-            " maskUnits='userSpaceOnUse' id='a{d}'><rect width='9' height='9' fill='white' " ++
+            " maskUnits='userSpaceOnUse' width='9' height='9' id='a{d}'>" ++
+            "<rect width='9' height='9' " ++
             names[1] ++ "='url(#a{d})'/></" ++ names[0] ++ "><rect width='1' height='1' " ++
             names[1] ++ "='url(#a{d})'/>", .{ i + 1, i, i + 1 });
         try deep.appendSlice(gpa, "</svg>");
@@ -489,4 +521,5 @@ test {
     _ = Memory;
     _ = @import("outline.zig");
     _ = @import("Shader.zig");
+    _ = @import("vertices.zig");
 }

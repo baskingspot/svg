@@ -1,3 +1,5 @@
+painting/context/with-pattern-in-use.svg resvg's rounding puts some edges of the tiles a pixel off.
+painting/marker/orient=auto-on-M-C-C-5.svg resvg rounds edges to a quarter of a pixel between two close strokes, and ours are exact.
 painting/mix-blend-mode/saturation.svg resvg cuts negative channels off where the standard pulls the color toward its gray.
 painting/stroke/control-points-clamping-1.svg resvg ignores a short curve handle, and raster follows it on purpose.
 painting/stroke/line-as-curve-2.svg resvg ignores a short curve handle, and raster follows it on purpose.

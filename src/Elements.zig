@@ -90,14 +90,23 @@ pub const Key = enum {
     gradientUnits,
     height,
     href,
+    markerHeight,
+    markerUnits,
+    markerWidth,
     maskContentUnits,
     maskUnits,
     offset,
+    orient,
     pathLength,
+    patternContentUnits,
+    patternTransform,
+    patternUnits,
     points,
     preserveAspectRatio,
     primitiveUnits,
     r,
+    refX,
+    refY,
     requiredExtensions,
     requiredFeatures,
     rx,
@@ -191,6 +200,13 @@ pub const Element = struct {
         return element.get(key) != null;
     }
 
+    /// Whether anything is in it that Builder.zig knows.
+    pub fn hasContent(element: *const Element) bool {
+        var it = element.first;
+        while (it) |child| : (it = child.next) if (child.tag != .unknown) return true;
+        return false;
+    }
+
     // What css.matches asks.
 
     pub fn name(element: *const Element) []const u8 {
@@ -271,7 +287,7 @@ pub fn parse(arena: Allocator, bytes: []const u8, limits: Limits) !Elements {
     return .{ .root = root.?, .ids = ids };
 }
 
-// The next element in the document that is not inside this one.
+/// The next element in the document that is not inside this one.
 pub fn after(start: *Element) ?*Element {
     var element = start;
     while (element.next == null) element = element.up orelse return null;

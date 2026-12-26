@@ -183,6 +183,17 @@ pub const Path = struct {
 pub const Paint = union(enum) {
     color: value.Color,
     gradient: *const Gradient,
+    pattern: *const Pattern,
+};
+
+/// Copies of a tile next to each other that cover the plane.
+pub const Pattern = struct {
+    /// What each tile shows of it lies between the origin and its size.
+    root: Group,
+    width: f64,
+    height: f64,
+    /// From the units of the tile at the origin to those of the path.
+    transform: Transform,
 };
 
 pub const Fill = struct {
