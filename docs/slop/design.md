@@ -168,9 +168,12 @@ tree, for `<image>` and `<feImage>`. Whatever type a link names, the bytes
 decide how to read it, because that type is often wrong. A `data:` link of a type
 that resvg does not know draws nothing.
 
-`parse` decodes an image once per link. The document then needs neither the file
-nor the loader, and threads can draw it at once. The cost is four bytes per pixel
-while the document lives. An animation shows its first frame. We ignore color
+`parse` reads the size of an image and copies its file. The document then needs
+neither the link nor the loader. `render` decodes the images that show, once each,
+and frees them at the end, so threads can still draw a document at once. A file is
+much smaller than its pixels, and many images never show at all: one Adwaita icon
+hides nine of them, which took 17 MB. The price is that each `render` decodes
+again. An animation shows its first frame. We ignore color
 profiles and the orientation in EXIF data, as resvg does. A broken file draws
 nothing, even where resvg would show the part of a JPEG that it could read.
 
@@ -191,6 +194,17 @@ build options `image` and `gzip`, and a build without them fetches nothing.
 document fails with `error.UnsupportedGzip`.
 
 ## Memory
+
+`render` draws on a canvas of its own and copies it at the end, so an error leaves
+the caller's pixels alone. That takes four bytes per pixel, most of the memory of
+a normal file. `Target.in_place` trades the promise for the memory.
+
+Shapes are rasterized and blended row by row, so their coverage takes one row of
+memory. Only clip paths and masks keep all of theirs.
+
+Blending works on eight pixels at a time and rounds once, to the nearest level.
+Avoid `@round` and `@floor` in such loops: x86-64 without SSE4.1, for which most
+programs are built, has no instruction for them and calls a function per number.
 
 Everything uses the caller's allocator. `parse` allocates in arenas and `render`
 frees in the opposite order, so a fixed buffer works for both. To reuse memory
@@ -296,15 +310,15 @@ renderer's `gpa`. The default is 1 GiB, because one result of a filter can be 25
 times as large as the image, and 64 layers of the image's size.
 
 Images have two budgets more, because a file of a few kilobytes can expand to
-gigabytes: `limits.pixels` for all that `parse` decodes and `limits.unpacked` for
+gigabytes: `limits.pixels` for all images of a document and `limits.unpacked` for
 what comes out of gzip. Broken files count too. An SVG image takes all it uses
 from the limits of the document around it, or a file with a thousand of them
 could do a thousand times the work. A JPEG file may go over its pixels only 100
 times. Drawing a pixel of an image costs 3 to 15 units more, which is how much
 longer it takes: the cubic reads 16 pixels.
 
-A decoded image belongs to the document, so it counts here and not toward
-`memory_max`. Drawing it allocates only its mask.
+`render` decodes images, so their pixels count toward `memory_max`, and toward
+`work_max` as four each. Bitmaps in fonts are decoded by `parse`.
 
 Text counts toward `limits.nodes` by what takes time or memory: characters, which
 need about 500 bytes each during layout, each time a font shapes them, opened

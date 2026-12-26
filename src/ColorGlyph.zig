@@ -12,6 +12,7 @@ const colr = font.colr;
 
 const Builder = @import("Builder.zig");
 const Error = Builder.Error;
+const Image = @import("Image.zig");
 const Layer = @import("Layer.zig");
 const Picture = @import("Picture.zig");
 const Transform = @import("Transform.zig");
@@ -88,17 +89,19 @@ fn fromStrikes(
     const left = &builder.options.limits.pixels;
     if (area > left.*) return error.LimitExceeded;
     left.* -= area;
-    const layer = try builder.arena.create(Layer);
-    layer.* = .{
-        .box = .{ .left = 0, .top = 0, .right = bitmap.width, .bottom = bitmap.height },
-        .pixels = try builder.arena.alloc(Layer.Pixel, area),
+    const copy = try builder.arena.alloc(Layer.Pixel, area);
+    @memcpy(mem.sliceAsBytes(copy), bitmap.pixels);
+    const source = try builder.arena.create(Image.Source);
+    source.* = .{
+        .width = @intCast(bitmap.width),
+        .height = @intCast(bitmap.height),
+        .content = .{ .pixels = copy },
     };
-    @memcpy(mem.sliceAsBytes(layer.pixels), bitmap.pixels);
     const scale = typeface.em / @as(f64, @floatFromInt(ppem));
     return .{ .{
         .width = @floatFromInt(bitmap.width),
         .height = @floatFromInt(bitmap.height),
-        .content = .{ .pixels = layer },
+        .content = .{ .image = source },
     }, .{
         .a = scale,
         .d = scale,

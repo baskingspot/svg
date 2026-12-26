@@ -32,6 +32,9 @@ far: Rect,
 scratch: raster.GrowingScratch,
 /// Of the path being drawn.
 commands: std.ArrayList(raster.Command) = .empty,
+/// Files that were decoded for this image, as one can show many times. Null for
+/// a broken one.
+pictures: std.AutoHashMapUnmanaged(*const Image.Source, ?Layer) = .empty,
 
 pub fn init(gpa: Allocator, work: u64, canvas: Rect) Renderer {
     // As far as resvg goes.
@@ -47,6 +50,9 @@ pub fn init(gpa: Allocator, work: u64, canvas: Rect) Renderer {
 }
 
 pub fn deinit(self: *Renderer) void {
+    var it = self.pictures.valueIterator();
+    while (it.next()) |picture| if (picture.*) |*layer| layer.deinit(self.gpa);
+    self.pictures.deinit(self.gpa);
     self.commands.deinit(self.gpa);
     self.scratch.deinit();
     self.* = undefined;
@@ -335,7 +341,8 @@ fn stroke(
 
 fn image(self: *Renderer, shown: *const Image, transform: Transform, target: Target) Error!void {
     const box = target.box.meet(fillBox(&shown.area, transform) orelse return) orelse return;
-    const sampler = Image.Sampler.init(shown, transform) orelse return;
+    const picture = try self.pictureOf(shown.source) orelse return;
+    const sampler = Image.Sampler.init(shown, &picture, transform) orelse return;
     var shape = try self.cover(&shown.area, transform, .{ .fill = .nonzero }, box) orelse return;
     try self.spend(box.area() * sampler.cost());
     while (shape.next()) |row| {
@@ -351,6 +358,29 @@ fn image(self: *Renderer, shown: *const Image, transform: Transform, target: Tar
             Layer.composite(pixels[x..][0..count], colors[0..count], levels, target.opacity);
         }
     }
+}
+
+/// Null for a broken file.
+fn pictureOf(self: *Renderer, source: *const Image.Source) Error!?Layer {
+    switch (source.content) {
+        .pixels => |pixels| return .{ .pixels = pixels, .box = .{
+            .left = 0,
+            .top = 0,
+            .right = source.width,
+            .bottom = source.height,
+        } },
+        .file => {},
+    }
+    const known = try self.pictures.getOrPut(self.gpa, source);
+    if (known.found_existing) return known.value_ptr.*;
+    known.value_ptr.* = null;
+    // Decoding a pixel takes longer than blending one.
+    try self.spend(4 * source.area());
+    known.value_ptr.* = source.decode(self.gpa) catch |err| switch (err) {
+        error.OutOfMemory, error.LimitExceeded => |e| return e,
+        error.InvalidImage, error.Unsupported => null,
+    };
+    return known.value_ptr.*;
 }
 
 fn fillBox(path: *const Tree.Path, transform: Transform) ?Rect {

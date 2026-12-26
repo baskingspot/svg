@@ -19,8 +19,7 @@ const Image = @This();
 
 /// Where it shows, a rectangle without paint.
 area: Tree.Path,
-/// The box starts at the origin.
-picture: *const Layer,
+source: *const Source,
 /// From pixels of the picture to the units of the area.
 transform: Transform,
 smoothing: Smoothing = .cubic,
@@ -73,49 +72,84 @@ pub const Error = Allocator.Error || error{
 /// A small file can ask to go over all its pixels again for every few bytes.
 const scans_max = 100;
 
-/// Decode the first frame. The pixels count towards the limit even if they are broken.
-pub fn decode(
-    arena: Allocator,
-    scratch: Allocator,
-    format: Format,
-    bytes: []const u8,
-    pixels_max: *u64,
-) Error!Layer {
-    if (!options.image) return error.Unsupported;
-    if (format == .jpeg and mem.count(u8, bytes, "\xff\xda") > scans_max)
-        return error.LimitExceeded;
-    switch (format) {
-        inline else => |f| {
-            const Decoder = @field(image, @tagName(f)).Decoder;
-            // Free in reverse order, so that an arena can use the memory again.
-            const decoder = try scratch.create(Decoder);
-            defer scratch.destroy(decoder);
-            var reader: std.Io.Reader = .fixed(bytes);
-            decoder.* = .init(&reader, .{ .limits = .{ .max_pixels = pixels_max.* } });
-            const config = decoder.decodeConfig() catch |err| return failure(err);
-            if (config.width == 0 or config.height == 0) return error.InvalidImage;
-            pixels_max.* -= @as(u64, config.width) * config.height;
-            const work = try scratch.alloc(u8, config.work_len);
-            defer scratch.free(work);
-            var layer: Layer = try .init(arena, .{
-                .left = 0,
-                .top = 0,
-                .right = @intCast(config.width),
-                .bottom = @intCast(config.height),
-            });
-            errdefer layer.deinit(arena);
-            const target = image.PixelBuffer.init(
-                mem.sliceAsBytes(layer.pixels),
-                .bgra8_premul,
-                config.width,
-                config.height,
-            ) catch unreachable;
-            const frame = decoder.decodeFrame(target, work) catch |err| return failure(err);
-            if (frame == null) return error.InvalidImage;
-            return layer;
-        },
+/// What an image shows, before it has pixels.
+pub const Source = struct {
+    width: u31,
+    height: u31,
+    content: union(enum) {
+        pixels: []Pixel,
+        file: struct { format: Format, bytes: []const u8 },
+    },
+
+    /// Read the size of a file and keep the bytes, which have to last. The pixels
+    /// count towards the limit even if they are broken.
+    pub fn open(
+        scratch: Allocator,
+        format: Format,
+        bytes: []const u8,
+        pixels_max: *u64,
+    ) Error!Source {
+        if (!options.image) return error.Unsupported;
+        if (format == .jpeg and mem.count(u8, bytes, "\xff\xda") > scans_max)
+            return error.LimitExceeded;
+        switch (format) {
+            inline else => |f| {
+                const Decoder = @field(image, @tagName(f)).Decoder;
+                const decoder = try scratch.create(Decoder);
+                defer scratch.destroy(decoder);
+                var reader: std.Io.Reader = .fixed(bytes);
+                decoder.* = .init(&reader, .{ .limits = .{ .max_pixels = pixels_max.* } });
+                const config = decoder.decodeConfig() catch |err| return failure(err);
+                if (config.width == 0 or config.height == 0) return error.InvalidImage;
+                pixels_max.* -= @as(u64, config.width) * config.height;
+                return .{
+                    .width = math.cast(u31, config.width) orelse return error.InvalidImage,
+                    .height = math.cast(u31, config.height) orelse return error.InvalidImage,
+                    .content = .{ .file = .{ .format = format, .bytes = bytes } },
+                };
+            },
+        }
     }
-}
+
+    pub fn area(source: *const Source) u64 {
+        return @as(u64, source.width) * source.height;
+    }
+
+    /// Decode the first frame of a file. The caller frees the layer.
+    pub fn decode(source: *const Source, gpa: Allocator) Error!Layer {
+        if (!options.image) return error.Unsupported;
+        const file = &source.content.file;
+        switch (file.format) {
+            inline else => |f| {
+                const Decoder = @field(image, @tagName(f)).Decoder;
+                // Free in reverse order, so that a fixed buffer can use the memory again.
+                var layer: Layer = try .init(gpa, .{
+                    .left = 0,
+                    .top = 0,
+                    .right = source.width,
+                    .bottom = source.height,
+                });
+                errdefer layer.deinit(gpa);
+                const decoder = try gpa.create(Decoder);
+                defer gpa.destroy(decoder);
+                var reader: std.Io.Reader = .fixed(file.bytes);
+                decoder.* = .init(&reader, .{ .limits = .{ .max_pixels = source.area() } });
+                const config = decoder.decodeConfig() catch |err| return failure(err);
+                const work = try gpa.alloc(u8, config.work_len);
+                defer gpa.free(work);
+                const target = image.PixelBuffer.init(
+                    mem.sliceAsBytes(layer.pixels),
+                    .bgra8_premul,
+                    config.width,
+                    config.height,
+                ) catch unreachable;
+                const frame = decoder.decodeFrame(target, work) catch |err| return failure(err);
+                if (frame == null) return error.InvalidImage;
+                return layer;
+            },
+        }
+    }
+};
 
 fn failure(err: anyerror) Error {
     return switch (err) {
@@ -132,15 +166,16 @@ pub const Sampler = struct {
     inverse: Transform,
     smoothing: Smoothing,
 
-    /// The transform is that of the area. Null if it flattens the picture.
-    pub fn init(shown: *const Image, transform: Transform) ?Sampler {
+    /// The transform is that of the area, and the box of the picture starts at the
+    /// origin. Null if the transform flattens the picture.
+    pub fn init(shown: *const Image, picture: *const Layer, transform: Transform) ?Sampler {
         const inverse = transform.multiply(shown.transform).invert() orelse return null;
         // Without this a picture in its own size would blur.
         const slack = 1e-6;
         const is_moved = @abs(inverse.a - 1) < slack and @abs(inverse.b) < slack and
             @abs(inverse.c) < slack and @abs(inverse.d - 1) < slack;
         return .{
-            .picture = shown.picture,
+            .picture = picture,
             .inverse = inverse,
             .smoothing = if (is_moved) .none else shown.smoothing,
         };

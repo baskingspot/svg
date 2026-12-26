@@ -14,7 +14,6 @@ const Document = @import("Document.zig");
 const Elements = @import("Elements.zig");
 const gzip = @import("gzip.zig");
 const Image = @import("Image.zig");
-const Layer = @import("Layer.zig");
 const outline = @import("outline.zig");
 const Transform = @import("Transform.zig");
 const Tree = @import("Tree.zig");
@@ -28,7 +27,7 @@ width: f64,
 height: f64,
 /// How much deeper drawing goes, as with a clip path.
 depth: usize = 0,
-content: union(enum) { pixels: *const Layer, tree: Tree.Group },
+content: union(enum) { image: *const Image.Source, tree: Tree.Group },
 
 /// What load found, for elements and for links as written.
 pub const Cache = struct {
@@ -69,14 +68,9 @@ fn follow(builder: *Builder, link: []const u8) Error!?Picture {
         break :bytes try loader.load(loader.context, builder.scratch, link) orelse return null;
     };
     const format = Image.Format.detect(bytes) orelse return document(builder, bytes, .{});
-    const layer = try builder.arena.create(Layer);
-    layer.* = Image.decode(
-        builder.arena,
-        builder.scratch,
-        format,
-        bytes,
-        &builder.options.limits.pixels,
-    ) catch |err| switch (err) {
+    const limit = &builder.options.limits.pixels;
+    const source = try builder.arena.create(Image.Source);
+    source.* = Image.Source.open(builder.scratch, format, bytes, limit) catch |err| switch (err) {
         error.OutOfMemory, error.LimitExceeded => |e| return e,
         error.InvalidImage => return null,
         error.Unsupported => {
@@ -84,10 +78,12 @@ fn follow(builder: *Builder, link: []const u8) Error!?Picture {
             return null;
         },
     };
+    // The document outlives the link, and what a loader returned.
+    source.content.file.bytes = try builder.arena.dupe(u8, bytes);
     return .{
-        .width = @floatFromInt(layer.box.right),
-        .height = @floatFromInt(layer.box.bottom),
-        .content = .{ .pixels = layer },
+        .width = @floatFromInt(source.width),
+        .height = @floatFromInt(source.height),
+        .content = .{ .image = source },
     };
 }
 
@@ -160,9 +156,9 @@ pub fn addPlain(
     const node = try builder.pathNode(try outline.rect(builder.arena, shown, 0, 0), shown);
     const area = node.content.path;
     node.content = switch (picture.content) {
-        .pixels => |pixels| .{ .image = .{
+        .image => |source| .{ .image = .{
             .area = area,
-            .picture = pixels,
+            .source = source,
             .transform = transform,
             .smoothing = .cubic,
         } },
@@ -205,9 +201,9 @@ pub fn add(
     const node = try builder.pathNode(try outline.rect(builder.arena, shown, 0, 0), shown);
     const area = node.content.path;
     if (place.visible) switch (picture.content) {
-        .pixels => |pixels| node.content = .{ .image = .{
+        .image => |source| node.content = .{ .image = .{
             .area = area,
-            .picture = pixels,
+            .source = source,
             .transform = transform,
             .smoothing = place.smoothing,
         } },
@@ -449,6 +445,46 @@ test "an SVG image stays in its box, inherits nothing and loads nothing" {
     }, &.{ 0, 0xff000000, 0xff0000ff, 0, 0xff000000 });
     // Once for each link.
     try testing.expectEqual(2, files.calls);
+}
+
+test "a file is decoded when it is drawn, and draws nothing if its pixels are broken" {
+    if (!features.image) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    // The document must not need what the loader returned.
+    const Loader = struct {
+        fn load(context: ?*anyopaque, _: Allocator, _: []const u8) Allocator.Error!?[]const u8 {
+            const bytes: *const []const u8 = @ptrCast(@alignCast(context));
+            return bytes.*;
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var bytes: []u8 = @constCast((try Data.parse(arena.allocator(), png)).?.bytes.?);
+    const file = head ++ "viewBox='0 0 4 1'><image href='a.png'/><image x='2' href='a.png'/></svg>";
+    for ([_]bool{ false, true }) |is_broken| {
+        // In the middle of the compressed pixels.
+        if (is_broken) bytes[45] ^= 0xff;
+        const good = try gpa.dupe(u8, bytes);
+        defer gpa.free(good);
+        var parsed: Document = try .parse(gpa, file, .{
+            .loader = .{ .context = @ptrCast(&bytes), .load = Loader.load },
+        });
+        defer parsed.deinit(gpa);
+        @memset(bytes, 0);
+        defer @memcpy(bytes, good);
+        try testing.expectEqual(0, parsed.unsupported.count());
+        var pixels: [4]u32 = undefined;
+        try parsed.render(gpa, .{
+            .pixels = mem.sliceAsBytes(&pixels),
+            .width = 4,
+            .height = 1,
+            .format = .bgra8_premul,
+        });
+        const red = 0xffff0000;
+        const blue = 0x80000080;
+        const expected: [4]u32 = if (is_broken) @splat(0) else .{ red, blue, red, blue };
+        try testing.expectEqualSlices(u32, &expected, &pixels);
+    }
 }
 
 test "compressed documents and images, whole or broken" {

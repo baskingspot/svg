@@ -162,13 +162,18 @@ pub const Target = struct {
     /// Bytes to have allocated at a time before it fails with error.LimitExceeded.
     /// By default, 1 GiB and 64 times what a layer as large as the image takes.
     memory_max: ?usize = null,
+    /// Draw straight into the pixels, which saves four bytes for each. An error
+    /// then leaves them half drawn. Without effect for `.a8` and if the stride
+    /// leaves room between rows.
+    in_place: bool = false,
 };
 
 /// The side of an image.
 pub const side_max = raster.GrowingScratch.side_max;
 
 /// Replace the pixels with the document, as large as fits and in the middle. An
-/// error leaves them as they were. Threads may draw the same document at once.
+/// error leaves them as they were, unless they are drawn in place. Threads may
+/// draw the same document at once.
 pub fn render(self: *const Document, gpa: Allocator, target: Target) RenderError!void {
     const width = target.width;
     const height = target.height;
@@ -197,13 +202,19 @@ fn renderWithin(
     const width = target.width;
     const height = target.height;
     const row_len = width * target.format.bytesPerPixel();
-    var canvas: Layer = try .init(gpa, .{
+    const box: Layer.Rect = .{
         .left = 0,
         .top = 0,
         .right = @intCast(width),
         .bottom = @intCast(height),
-    });
-    defer canvas.deinit(gpa);
+    };
+    const in_place = target.in_place and target.format != .a8 and stride == row_len;
+    var canvas: Layer = if (in_place)
+        .{ .box = box, .pixels = @ptrCast(target.pixels[0 .. row_len * height]) }
+    else
+        try .init(gpa, box);
+    defer if (!in_place) canvas.deinit(gpa);
+    if (in_place) @memset(canvas.pixels, @splat(0));
     var renderer: Renderer = .init(
         gpa,
         target.work_max orelse (1 << 30) + 1024 * @as(u64, canvas.box.area()),
@@ -214,6 +225,7 @@ fn renderWithin(
         .layer = &canvas,
         .box = canvas.box,
     });
+    if (in_place and target.format == .bgra8_premul) return;
     for (0..height) |y| write(
         target.format,
         target.pixels[y * stride ..][0..row_len],
@@ -234,6 +246,7 @@ fn fit(self: *const Document, width: usize, height: usize) Transform {
     return .{ .a = scale, .d = scale, .e = left / 2, .f = top / 2 };
 }
 
+/// The pixels may be the same memory, except for `.bgra8_premul`.
 fn write(format: Format, out: []u8, pixels: []const Layer.Pixel) void {
     switch (format) {
         .a8 => for (out, pixels) |*o, p| {
@@ -462,6 +475,33 @@ test "an image of another shape has the document in its middle, and rows keep th
         .width = 1,
         .height = 2,
     }));
+}
+
+test "drawing in place gives the same pixels for less memory" {
+    const gpa = testing.allocator;
+    var document: Document = try .parse(gpa, everything, .{});
+    defer document.deinit(gpa);
+    for (std.enums.values(Format)) |format| for ([_]usize{ 0, 3 }) |gap| {
+        var pixels: [2][35 * 8]u8 = @splat(@splat(7));
+        var most: [2]usize = undefined;
+        const row_len = 8 * format.bytesPerPixel();
+        for (&pixels, &most, [_]bool{ false, true }) |*out, *bytes, in_place| {
+            // As little memory as it takes.
+            bytes.* = 0;
+            while (true) : (bytes.* += 64) if (document.render(gpa, .{
+                .pixels = out,
+                .width = 8,
+                .height = 8,
+                .stride = row_len + gap,
+                .format = format,
+                .memory_max = bytes.*,
+                .in_place = in_place,
+            })) |_| break else |err| try testing.expectEqual(error.LimitExceeded, err);
+        }
+        try testing.expectEqualSlices(u8, &pixels[0], &pixels[1]);
+        const saved: usize = if (format == .a8 or gap != 0) 0 else 4 * 8 * 8;
+        try testing.expectEqual(saved, most[0] - most[1]);
+    };
 }
 
 const everything = head ++

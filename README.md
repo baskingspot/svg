@@ -23,6 +23,7 @@ This project is incubating. It is unstable and its API will change, so pin a com
 - `Document.unsupported` names what the file uses that was left out. Check it if half an image is worse than none.
 - `Options.loader` gets the files that a document links to. svg opens none itself.
 - `Options.fonts` chooses the fonts for text. svg does not look for any either, so without it all text is left out.
+- `Target.in_place` saves memory by drawing straight into your pixels. An error then leaves them half drawn.
 - `Options.limits`, `Target.work_max` and `Target.memory_max` bound what a file from a stranger can cost.
 
 It draws shapes, strokes, gradients, patterns, markers, `<use>`, nested files, clip paths, masks, blend modes, filters, images and text, also vertical and with emoji, with style sheets inside the file.
