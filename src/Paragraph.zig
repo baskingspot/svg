@@ -7,6 +7,7 @@ const mem = std.mem;
 
 const font = @import("font");
 const bidi = @import("text").bidi;
+const segment = @import("text").segment;
 
 const Builder = @import("Builder.zig");
 const Error = Builder.Error;
@@ -104,16 +105,24 @@ pub fn init(builder: *Builder, bytes: []const u8, scalars: []const u21) Error!Pa
         var scripts = font.script.Iterator.init(text) catch unreachable;
         var at = first;
         while (scripts.next()) |found| {
-            const start = at;
-            while (offsets[at] - offsets[first] < found.end) at += 1;
-            try runs.append(scratch, .{
-                .first = start,
-                .end = at,
-                .context = .{ first, end },
-                .is_rtl = levels[first] % 2 == 1,
-                .script = found.script,
-                .complex = found.complex,
-            });
+            while (offsets[at] - offsets[first] < found.end) {
+                // Fonts for a script rarely have emoji, and those for emoji no script.
+                const start = at;
+                const is_emoji = @min(end, emojiEnd(bytes, scalars, offsets, at)) != at;
+                while (offsets[at] - offsets[first] < found.end) {
+                    const next = @min(end, emojiEnd(bytes, scalars, offsets, at));
+                    if ((next != at) != is_emoji) break;
+                    at = if (is_emoji) next else at + 1;
+                }
+                try runs.append(scratch, .{
+                    .first = start,
+                    .end = at,
+                    .context = .{ first, end },
+                    .is_rtl = levels[first] % 2 == 1,
+                    .script = if (is_emoji) .Common else found.script,
+                    .complex = !is_emoji and found.complex,
+                });
+            }
         }
         first = end;
     }
@@ -125,6 +134,20 @@ pub fn init(builder: *Builder, bytes: []const u8, scalars: []const u21) Error!Pa
         .ranks = ranks,
         .runs = runs.items,
     };
+}
+
+/// Past the emoji that starts at a character, or that character if none does.
+fn emojiEnd(bytes: []const u8, scalars: []const u21, offsets: []const u32, first: u32) u32 {
+    const is_emoji = switch (scalars[first]) {
+        0x1f000...0x1faff => true,
+        // The next one asks for the picture of this.
+        else => first + 1 < scalars.len and scalars[first + 1] == 0xfe0f,
+    };
+    if (!is_emoji) return first;
+    const end = segment.graphemeEnd(bytes, offsets[first]);
+    var next = first + 1;
+    while (offsets[next] < end) next += 1;
+    return next;
 }
 
 /// All of the text in one font, and in others where it lacks a character. The

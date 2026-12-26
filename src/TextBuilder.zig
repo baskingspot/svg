@@ -22,6 +22,7 @@ const Error = Builder.Error;
 const Frame = Builder.Frame;
 const Scope = Builder.Scope;
 const State = Builder.State;
+const ColorGlyph = @import("ColorGlyph.zig");
 const Elements = @import("Elements.zig");
 const Element = Elements.Element;
 const Key = Elements.Key;
@@ -110,8 +111,15 @@ const Chunk = struct {
 /// A path that text follows, and where on it the text starts.
 const Rail = struct { track: Track, start: f64 };
 
-/// A path that needs only its paint.
-const Drawing = struct { scope: *const Scope, visible: bool, commands: []const raster.Command };
+const Drawing = struct {
+    scope: *const Scope,
+    visible: bool,
+    content: union(enum) {
+        /// They need only their paint.
+        outlines: []const raster.Command,
+        glyph: struct { own: *const ColorGlyph, transform: Transform },
+    },
+};
 
 pub fn add(builder: *Builder, scope: *const Scope, state: *const State, frame: *Frame) Error!void {
     if (builder.options.fonts == null or scope.style.font.vertical)
@@ -905,6 +913,7 @@ fn outlines(
     to: Transform,
 ) Error!void {
     const builder = self.builder;
+    const scope = span.around.scope;
     const commands = &builder.commands;
     commands.clearRetainingCapacity();
     for (clusters) |*cluster| {
@@ -912,13 +921,24 @@ fn outlines(
         const own = to.multiply(cluster.transform)
             .multiply(.{ .a = cluster.scale, .d = -cluster.scale });
         for (cluster.glyphs) |glyph| {
-            const shapes = switch (try cluster.typeface.glyph(
-                builder.typefaces.gpa,
-                builder.scratch,
-                glyph.id,
-            )) {
+            const shapes = switch (try cluster.typeface.glyph(builder, glyph.id)) {
                 .outline => |own_shapes| own_shapes,
-                .picture => {
+                .colored => |colored| {
+                    // Later letters go over it.
+                    try self.keep(scope, scope.style.visible);
+                    commands.clearRetainingCapacity();
+                    try self.drawings.append(builder.scratch, .{
+                        .scope = scope,
+                        .visible = scope.style.visible,
+                        .content = .{ .glyph = .{
+                            .own = colored,
+                            .transform = own.multiply(.{ .e = glyph.x, .f = glyph.y })
+                                .multiply(.{ .d = -1 }).multiply(colored.transform),
+                        } },
+                    });
+                    continue;
+                },
+                .unknown => {
                     if (!unicode.isWhiteSpace(self.scalars.items[cluster.first]))
                         builder.unsupported.insert(.text);
                     continue;
@@ -945,7 +965,7 @@ fn outlines(
             });
         }
     }
-    try self.keep(span.around.scope, span.around.scope.style.visible);
+    try self.keep(scope, scope.style.visible);
 }
 
 fn map(t: Transform, x: f64, y: f64) raster.Point {
@@ -962,7 +982,7 @@ fn keep(self: *TextBuilder, scope: *const Scope, visible: bool) Error!void {
     try self.drawings.append(self.builder.scratch, .{
         .scope = scope,
         .visible = visible,
-        .commands = try self.builder.arena.dupe(raster.Command, commands),
+        .content = .{ .outlines = try self.builder.arena.dupe(raster.Command, commands) },
     });
 }
 
@@ -974,10 +994,21 @@ fn paint(self: *TextBuilder, frame: *Frame) Error!void {
     const smooth = self.ranges.items[0].scope.style.font.smooth;
     for (self.drawings.items) |*drawing| {
         const scope = drawing.scope;
+        const commands = switch (drawing.content) {
+            .outlines => |commands| commands,
+            .glyph => |glyph| {
+                // A clip path has only shapes.
+                if (self.state.clipping or !drawing.visible) continue;
+                try self.builder.count(glyph.own.nodes);
+                try self.builder.reenter(glyph.own.picture.depth);
+                try glyph.own.picture.addPlain(self.builder, &own.group, glyph.transform);
+                continue;
+            },
+        };
         // Glyphs beyond all numbers draw nothing.
-        const hull = outline.box(drawing.commands, .hull) orelse continue;
+        const hull = outline.box(commands, .hull) orelse continue;
         if (self.state.clipping and !drawing.visible) continue;
-        const node = try self.builder.pathNode(drawing.commands, hull);
+        const node = try self.builder.pathNode(commands, hull);
         const p = &node.content.path;
         own.group.append(node);
         p.smooth = smooth;

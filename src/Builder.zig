@@ -44,6 +44,8 @@ elements: *const Elements,
 /// Its limits are what is left of them, apart from nodes and depth.
 options: *Document.Options,
 typefaces: *Typefaces,
+/// The id of an element of the root, if the others are not to be drawn.
+only: ?[]const u8 = null,
 unsupported: Document.Features = .empty,
 /// Elements drawn, and what else takes as long.
 nodes: usize = 0,
@@ -288,7 +290,10 @@ pub fn build(self: *Builder) (Error || error{InvalidSize})!Tree {
             top.group.append(node);
         };
         var frame: Frame = .{ .transform = top.transform };
-        try self.children(&scope, &state, &frame);
+        if (self.only) |id| {
+            if (self.elements.ids.get(id)) |e| if (e != root)
+                try self.add(e, try self.place(e.up.?), &state, &frame);
+        } else try self.children(&scope, &state, &frame);
         try self.close(&frame, &scope, &state, &top);
         top.group.close();
     }

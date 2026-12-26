@@ -15,12 +15,17 @@ const blocks: Fonts.Face = .{ .bytes = @embedFile("fonts/blocks.ttf") };
 /// Here `a` is a quarter of the square, and only this one has `z`, a full square.
 const other: Fonts.Face = .{ .bytes = @embedFile("fonts/other.ttf") };
 
+/// Here `c`, `d` and `e` have colors of their own.
+const colors: Fonts.Face = .{ .bytes = @embedFile("fonts/colors.ttf") };
+
 const head = "<svg xmlns='http://www.w3.org/2000/svg' ";
 
 /// Gives out both fonts and remembers what for.
 const Library = struct {
     first: ?Fonts.Face = blocks,
     second: ?Fonts.Face = other,
+    /// For the family `y`.
+    colored: ?Fonts.Face = colors,
     requests: std.ArrayList(Fonts.Request) = .empty,
     arena: std.heap.ArenaAllocator = .init(testing.allocator),
     lost: std.ArrayList(u21) = .empty,
@@ -43,7 +48,9 @@ const Library = struct {
         };
         own.families = families;
         try self.requests.append(arena, own);
-        return self.first;
+        const is_colored = families.len == 1 and families[0] == .name and
+            std.mem.eql(u8, families[0].name, "y");
+        return if (is_colored) self.colored else self.first;
     }
 
     fn fallback(
@@ -55,7 +62,6 @@ const Library = struct {
     ) Allocator.Error!?Fonts.Face {
         const self: *Library = @ptrCast(@alignCast(context));
         try self.lost.append(self.arena.allocator(), character);
-        testing.expect(tried[0].eql(self.first.?)) catch unreachable;
         return if (tried.len == 1) self.second else null;
     }
 };
@@ -154,6 +160,15 @@ test "characters that a font lacks come from the next one, or are a box" {
     try expectPixels(&library, "viewBox='0 0 1 1' font-size='1'><text y='1'>a</text>", 1, &.{0});
 }
 
+test "glyphs with colors ignore the fill, and one of many in a document is alone" {
+    var library: Library = .{ .first = colors };
+    defer library.arena.deinit();
+    try expectPixels(&library,
+        \\viewBox='0 0 6 2' font-size='2'><text y='2' fill='lime'>cde</text>
+        \\<text x='1e39' y='2'>c</text><text x='1e300' y='1e300'>cde</text>
+    , 6, &.{ red, red, 0, 0, red, blue, red, red, blue, blue, blue, blue });
+}
+
 test "text that we cannot draw is reported" {
     var library: Library = .{};
     defer library.arena.deinit();
@@ -173,6 +188,7 @@ const everything = head ++
     \\<text id='t' y='3' fill='url(#g)' stroke='red' text-decoration='underline overline'>a
     \\<tspan dx='1 1' rotate='9' font-family="'x', serif">zbא<tspan baseline-shift='sub'>b</tspan>
     \\</tspan><textPath href='#p' startOffset='1'>aאz</textPath></text>
+    \\<text y='6' font-family='y'>cde</text>
     \\<text y='9' clip-path='url(#c)' textLength='9' letter-spacing='1'><tref href='#t'/></text>
     \\</svg>
 ;
@@ -204,10 +220,12 @@ test "broken fonts end in some image" {
     const random = prng.random();
     var pixels: [256]u8 = undefined;
     for (0..2000) |_| {
-        var bytes: [2][1024]u8 = undefined;
+        var bytes: [3][2048]u8 = undefined;
         var library: Library = .{};
         defer library.arena.deinit();
-        for ([_]*?Fonts.Face{ &library.first, &library.second }, &bytes) |face, *copy| {
+        for ([_]*?Fonts.Face{
+            &library.first, &library.second, &library.colored,
+        }, &bytes) |face, *copy| {
             const all = face.*.?.bytes;
             @memcpy(copy[0..all.len], all);
             const is_cut = random.uintLessThan(u8, 8) == 0;

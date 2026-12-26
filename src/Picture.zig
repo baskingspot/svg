@@ -16,6 +16,7 @@ const gzip = @import("gzip.zig");
 const Image = @import("Image.zig");
 const Layer = @import("Layer.zig");
 const outline = @import("outline.zig");
+const Transform = @import("Transform.zig");
 const Tree = @import("Tree.zig");
 const Box = Tree.Box;
 const value = @import("value.zig");
@@ -67,7 +68,7 @@ fn follow(builder: *Builder, link: []const u8) Error!?Picture {
         const loader = builder.options.loader orelse return null;
         break :bytes try loader.load(loader.context, builder.scratch, link) orelse return null;
     };
-    const format = Image.Format.detect(bytes) orelse return document(builder, bytes);
+    const format = Image.Format.detect(bytes) orelse return document(builder, bytes, .{});
     const layer = try builder.arena.create(Layer);
     layer.* = Image.decode(
         builder.arena,
@@ -90,15 +91,23 @@ fn follow(builder: *Builder, link: []const u8) Error!?Picture {
     };
 }
 
+pub const Part = struct {
+    /// The id of an element, if the rest is not to be drawn.
+    only: ?[]const u8 = null,
+    /// A glyph has none, or it could contain itself.
+    fonts: bool = true,
+};
+
 /// An SVG image inherits nothing and loads no other files, as SVG asks, so it
 /// cannot contain itself. It shares the limits of the document around it.
-fn document(builder: *Builder, bytes: []const u8) Error!?Picture {
+pub fn document(builder: *Builder, bytes: []const u8, part: Part) Error!?Picture {
     const depth = builder.depth;
     try builder.enter();
     defer builder.depth = depth;
     var options = builder.options.*;
     options.current_color = (Document.Options{}).current_color;
     options.loader = null;
+    if (!part.fonts) options.fonts = null;
     defer builder.options.limits = options.limits;
     const plain = gzip.unpack(builder.scratch, bytes, &options.limits.unpacked) catch |err|
         switch (err) {
@@ -120,6 +129,7 @@ fn document(builder: *Builder, bytes: []const u8) Error!?Picture {
         .elements = &elements,
         .options = &options,
         .typefaces = builder.typefaces,
+        .only = part.only,
         .nodes = builder.nodes,
         .depth = builder.depth,
         .deepest = builder.depth,
@@ -136,6 +146,33 @@ fn document(builder: *Builder, bytes: []const u8) Error!?Picture {
         .depth = inner.deepest - depth,
         .content = .{ .tree = tree.root },
     };
+}
+
+/// Add the picture with a transform from its own units, and nothing around it.
+pub fn addPlain(
+    picture: *const Picture,
+    builder: *Builder,
+    group: *Tree.Group,
+    transform: Transform,
+) Error!void {
+    const all: Box = .{ .left = 0, .top = 0, .right = picture.width, .bottom = picture.height };
+    const shown = all.map(transform);
+    const node = try builder.pathNode(try outline.rect(builder.arena, shown, 0, 0), shown);
+    const area = node.content.path;
+    node.content = switch (picture.content) {
+        .pixels => |pixels| .{ .image = .{
+            .area = area,
+            .picture = pixels,
+            .transform = transform,
+            .smoothing = .cubic,
+        } },
+        .tree => |tree| content: {
+            var own = tree;
+            own.transform = transform.multiply(tree.transform);
+            break :content .{ .group = own };
+        },
+    };
+    group.append(node);
 }
 
 pub const Place = struct {

@@ -236,13 +236,23 @@ These choices are resvg's, even where a browser differs:
   ends there. An exact search makes 28 files of the suite differ, by as much as
   one sees when the images flicker. The search itself is cheap either way.
 
-Two are not. resvg shapes all text in one direction in the script of its first
+Three are not. resvg shapes all text in one direction in the script of its first
 letter, so Devanagari after a Latin word does not join. We divide it by script. A
-position in the middle of a letter and its marks does nothing, where resvg
-tears them apart.
+position in the middle of a letter and its marks, or of an emoji, does nothing,
+where resvg tears them apart. And a font that follows the size of the text
+(`opsz`) gives us the place of an underline at that size, where resvg takes it at
+the default.
 
-Vertical text sets `unsupported`, until the font package can shape it. So does a
-glyph with colors of its own.
+[`ColorGlyph`](../../src/ColorGlyph.zig) turns a glyph with colors into a picture,
+like that of an `<image>`, and the font keeps it for the next time. The layers of
+a COLR table are written as an SVG document and read again. That is a detour, but
+it needs no second way to paint, and the limits and tests of documents hold. resvg
+does the same, so what SVG cannot say is missing in both: sweep gradients draw
+nothing, and modes such as `src_in` blend normally. Emoji are shaped apart from
+the text around them, since a font for Arabic rarely has any and a font for emoji
+has no Arabic.
+
+Vertical text sets `unsupported`, until the font package can shape it.
 
 ## Limits
 

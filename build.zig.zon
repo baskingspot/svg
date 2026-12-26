@@ -55,8 +55,8 @@
             .lazy = true,
         },
         .font = .{
-            .url = "git+https://github.com/baskingspot/font#1d36682ab50dfc56f7a847be23202634ad12d0cb",
-            .hash = "font-0.0.0-oiPwjhPvCgCzDF7sqsbI1gkw73pJmU6z1-An65Djar5t",
+            .url = "git+https://github.com/baskingspot/font#7c7f5d1d04397faa89f06da31098e5466f8850db",
+            .hash = "font-0.0.0-oiPwjkX2CgCGZ_SgM9hovuCItud_YsozbHK_0dmYcvnq",
             .lazy = true,
         },
     },

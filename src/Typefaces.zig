@@ -12,6 +12,7 @@ const raster = @import("raster");
 
 const Builder = @import("Builder.zig");
 const Error = Builder.Error;
+const ColorGlyph = @import("ColorGlyph.zig");
 const Fonts = @import("Fonts.zig");
 const Face = Fonts.Face;
 const FontStyle = @import("FontStyle.zig");
@@ -22,6 +23,8 @@ const Typefaces = @This();
 gpa: Allocator,
 opened: std.ArrayList(*Typeface) = .empty,
 sources: std.ArrayList(*Source) = .empty,
+/// For decoding bitmaps.
+room: ?*struct { rows: font.color.Scratch, pixels: [font.color.pixels_max]u8 } = null,
 choices: std.HashMapUnmanaged(Key, *const Choice, Key.Context, 80) = .empty,
 
 pub fn deinit(self: *Typefaces) void {
@@ -127,7 +130,7 @@ fn load(self: *Typefaces, builder: *Builder, face: Face, axes: []const Axis) Err
         return err;
     };
     const em = shaper.face.units_per_em;
-    const colr = font.colr.Table.open(face.bytes, face.index, shaper.face.glyph_count, &.{});
+    const place = font.variation.resolve(&shaper.face, 0, axes) catch return null;
     const metrics = shaper.unitMetrics() catch return null;
     typeface.* = .{
         .face = face,
@@ -136,11 +139,7 @@ fn load(self: *Typefaces, builder: *Builder, face: Face, axes: []const Axis) Err
         .outlines = font.Outlines.init(face.bytes, face.index, axes) catch null,
         .em = @floatFromInt(em),
         .metrics = .init(&metrics, @floatFromInt(em)),
-        .pictures = .{
-            .colr = colr catch null,
-            .svg = shaper.face.table("SVG ") catch "",
-            .sbix = font.sbix.Strikes.init(face.bytes, face.index) catch null,
-        },
+        .colors = .init(face.bytes, face.index, &shaper.face, place.normalized[0..place.count]),
     };
     self.opened.appendAssumeCapacity(typeface);
     return typeface;
@@ -149,38 +148,9 @@ fn load(self: *Typefaces, builder: *Builder, face: Face, axes: []const Axis) Err
 pub const Drawing = union(enum) {
     /// In units of the font with y up.
     outline: []const raster.Command,
-    /// It has colors of its own. We cannot draw these yet.
-    picture,
-};
-
-/// The tables with colors, as far as a font has them.
-const Pictures = struct {
-    colr: ?font.colr.Table,
-    svg: []const u8,
-    sbix: ?font.sbix.Strikes,
-
-    fn has(self: *const Pictures, id: u16) bool {
-        if (self.colr) |*table| if (table.root(id)) |root| {
-            if (root != .outline) return true;
-        } else |_| {};
-        if (self.sbix) |*strikes| if (strikes.pick(id, 0xffff)) |_| return true else |_| {};
-        return self.hasSvg(id);
-    }
-
-    fn hasSvg(self: *const Pictures, id: u16) bool {
-        if (self.svg.len < 6) return false;
-        const start = mem.readInt(u32, self.svg[2..6], .big);
-        if (start > self.svg.len - 2) return false;
-        const count: usize = mem.readInt(u16, self.svg[start..][0..2], .big);
-        const all = self.svg[start + 2 ..];
-        const records = mem.bytesAsSlice([12]u8, all[0 .. @min(count, all.len / 12) * 12]);
-        return std.sort.binarySearch([12]u8, records, id, struct {
-            fn order(glyph: u16, record: [12]u8) std.math.Order {
-                if (glyph < mem.readInt(u16, record[0..2], .big)) return .lt;
-                return if (glyph > mem.readInt(u16, record[2..4], .big)) .gt else .eq;
-            }
-        }.order) != null;
-    }
+    colored: *const ColorGlyph,
+    /// The font has only a kind of outlines or colors that we cannot read.
+    unknown,
 };
 
 pub const Typeface = struct {
@@ -190,24 +160,29 @@ pub const Typeface = struct {
     /// Units per em.
     em: f64,
     metrics: Metrics,
-    pictures: Pictures,
+    colors: ColorGlyph.Tables,
     glyphs: std.AutoHashMapUnmanaged(u16, Drawing) = .empty,
     points: std.ArrayList(font.Point) = .empty,
     /// Room for what the shaper returns.
     shaped: std.ArrayList(font.Shaper.Glyph) = .empty,
 
-    pub fn glyph(self: *Typeface, gpa: Allocator, arena: Allocator, id: u16) !Drawing {
+    pub fn glyph(self: *Typeface, builder: *Builder, id: u16) Error!Drawing {
         if (self.glyphs.get(id)) |known| return known;
-        const found: Drawing = if (self.pictures.has(id))
-            .picture
+        const found: Drawing = if (try ColorGlyph.load(builder, self, id)) |own| colored: {
+            const kept = try builder.scratch.create(ColorGlyph);
+            kept.* = own;
+            break :colored .{ .colored = kept };
+        } else if (self.outlines == null and self.colors.isEmpty())
+            .unknown
         else
-            .{ .outline = try self.outline(gpa, arena, id) orelse
-                if (self.outlines == null) return .picture else &.{} };
-        try self.glyphs.put(arena, id, found);
+            // As in resvg, a glyph that is broken or missing here is empty.
+            .{ .outline = try self.outline(builder.typefaces.gpa, builder.scratch, id) orelse
+                &.{} };
+        try self.glyphs.put(builder.scratch, id, found);
         return found;
     }
 
-    fn outline(
+    pub fn outline(
         self: *Typeface,
         gpa: Allocator,
         arena: Allocator,
@@ -216,7 +191,6 @@ pub const Typeface = struct {
         const outlines = self.outlines orelse return null;
         const found = outlines.load(gpa, id, &self.points) catch |err| switch (err) {
             error.OutOfMemory => |e| return e,
-            // As in resvg, a broken glyph is empty.
             else => return null,
         };
         var commands: std.ArrayList(raster.Command) = .empty;
