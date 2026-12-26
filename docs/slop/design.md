@@ -193,3 +193,22 @@ A definition inherits from where it stands, not from what refers to it. That
 matters for the clip rule in a clip path and for currentColor in a stop. Read
 the document again up to the definition when one of them asks, instead of
 keeping the styles of all of them.
+
+## Parsers for whole documents
+
+[xml.zig](../../src/xml.zig), [css.zig](../../src/css.zig) and
+[value.zig](../../src/value.zig) read what resvg 0.51.0 reads, since a file
+should draw the same. That includes answers of resvg that the standards do not
+give: a percentage as the alpha of `rgb()` is an error, and a shadow with a
+negative blur does not blur. Every file, sheet and value in resvg's test suite
+reads the same.
+
+Differ where resvg loses something that a file plainly means. One declaration or
+selector that cannot be read drops only itself, as CSS asks, so `;fill:red`
+still fills. Keywords count in any case, and white space may follow a length.
+
+Refuse XML that is not well formed even where resvg accepts it, such as an
+entity that closes an element from outside it. Text is copied only when it holds
+an entity or a character to normalize, so an icon costs little. Entities nest
+ten deep and expand to 8 MiB, and matching selectors spends a budget that the
+caller sets, because small files can ask for endless work.
