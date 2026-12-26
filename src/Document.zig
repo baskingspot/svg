@@ -285,6 +285,39 @@ test "important declarations, then the style attribute, then sheets win over att
     , 4, &.{ 0xff0000ff, 0xff00ff00, 0xffff0000, 0xff00ff00 });
 }
 
+test "far offsets and extreme scales stay sharp, and a path beyond all numbers is left out" {
+    try expectPixels(
+        \\viewBox='524288 0 4 1'><path d='M524288 0h1v1h-1'/>
+        \\<g transform='translate(524289) scale(1e23)'><g transform='scale(1e-3)'>
+        \\<rect width='1e-20' height='1e-20' fill='red'/></g></g>
+        \\<path d='M524290 0H524291V1H524290V0H3.5e38'/>
+        \\<path d='M524291 0H3e38V1H524291' fill='blue'/>
+    , 4, &.{ 0xff000000, 0xffff0000, 0, 0xff0000ff });
+}
+
+test "the first element with an id counts, even if it is hidden, inherits or comes later" {
+    try expectPixels(
+        \\viewBox='0 0 5 1'><use href='#a' x='1' fill='lime'/><use href='#none'/>
+        \\<rect id='b' width='1' height='1' fill='blue'/>
+        \\<g display='none'><use href='#b' x='4'/><rect id='a' width='1' height='1'/></g>
+        \\<grid><rect id='c' width='5' height='1'/></grid>
+        \\<g fill='red'><use href='#b' x='2'/><use href='#a' x='3'/></g>
+        \\<rect id='a' width='9' height='1' display='none'/>
+    , 5, &.{ 0xff0000ff, 0xff00ff00, 0xff0000ff, 0xffff0000, 0 });
+}
+
+test "currentColor in a stop is the color where the gradient stands" {
+    try expectPixels(
+        \\viewBox='0 0 3 1' color='red'><g color='lime'>
+        \\<rect width='1' height='1' fill='url(#a)'/>
+        \\<rect x='1' width='1' height='1' fill='url(#b)'/>
+        \\<rect x='2' width='1' height='1' fill='url(#c)'/></g>
+        \\<linearGradient id='a'><stop stop-color='currentColor'/></linearGradient>
+        \\<g color='blue'><linearGradient id='b'><stop stop-color='currentColor'/></linearGradient>
+        \\<linearGradient id='c' href='#a'/></g>
+    , 3, &.{ 0xffff0000, 0xff0000ff, 0xffff0000 });
+}
+
 test "clip paths inside each other multiply" {
     try expectPixels(
         \\viewBox='0 0 2 2'>

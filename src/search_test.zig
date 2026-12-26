@@ -7,9 +7,10 @@
 const std = @import("std");
 const math = std.math;
 const mem = std.mem;
+const Allocator = mem.Allocator;
 const testing = std.testing;
 
-const svg = @import("root.zig");
+const Document = @import("Document.zig");
 
 const walks = 200;
 const campaign_walks = 20_000;
@@ -164,8 +165,6 @@ const Case = struct {
     /// Premultiplied BGRA from 0 to 255, and how far a pixel may be off.
     pixels: [side_max * side_max][4]f64 = @splat(@splat(0)),
     tolerances: [side_max * side_max]f64 = @splat(0.51),
-    /// What clip paths let through, from 0 to 1, and how far off that may be.
-    visible: Visible = .{},
     clips: usize = 0,
     shapes: usize = 0,
     gradients: [3]Gradient = undefined,
@@ -699,27 +698,35 @@ const Case = struct {
             "{s}",
             .{self.one(&.{ "", "<?xml version='1.0' encoding='UTF-8'?>\n", "\xef\xbb\xbf" })},
         );
-        try self.print("<svg{s}", .{self.one(&.{ "", " xmlns='http://www.w3.org/2000/svg'" })});
+        try self.print("<svg{s} xmlns:xlink='http://www.w3.org/1999/xlink' xmlns:inkscape='a'", .{
+            self.one(&.{ "", " xmlns='http://www.w3.org/2000/svg'" }),
+        });
         const w: f64 = @floatFromInt(self.width);
         const h: f64 = @floatFromInt(self.height);
         var box: [4]f64 = .{ 0, 0, self.short(4, 40), self.short(4, 40) };
         if (self.chance(3)) box[2..4].* = .{ w, h };
+        // Centered, and as large as fits, but without a gap of less than a pixel.
+        var s: Point = @splat(@min(w / box[2], h / box[3]));
+        const gap = Point{ w, h } - s * Point{ box[2], box[3] };
+        // Rounding decides about a gap of one pixel, so there is none.
+        if (@abs(@reduce(.Max, gap) - 1) < 1e-3) box[2..4].* = .{ w, h };
+        if (@reduce(.Max, gap) < 1.001) s = .{ w / box[2], h / box[3] };
         const view = self.chance(4);
         if (view) {
             try self.print(" width='{d}px' height='{d}'", .{ box[2], box[3] });
         } else {
             box[0..2].* = .{ self.short(-9, 9), self.short(-9, 9) };
-            if (self.random.boolean()) try self.print(" width='7em' height='100%'", .{});
+            // The box also gives the height.
+            if (self.random.boolean()) try self.print(" width='7em'", .{});
             try self.print(" viewBox='", .{});
             try self.listStart();
             for (box) |v| try self.number(v);
             try self.print("'", .{});
         }
-        // Centered, and as large as fits.
-        const s = @min(w / box[2], h / box[3]);
         var style: Style = .{ .color = self.current_color, .matrix = .{ .m = .{
-            s,                                 0,                                 0, s,
-            w / 2 - s * (box[0] + box[2] / 2), h / 2 - s * (box[1] + box[3] / 2),
+            s[0],                                 0,
+            0,                                    s[1],
+            w / 2 - s[0] * (box[0] + box[2] / 2), h / 2 - s[1] * (box[1] + box[3] / 2),
         } } };
         // Shapes may come before the gradients they name.
         var buffer: [8192]u8 = undefined;
@@ -732,7 +739,7 @@ const Case = struct {
         const definitions = self.writer.buffered();
         self.writer = writer;
         const opacity = try self.paint(&style, true);
-        const below = self.beginLayer(opacity);
+        const below = self.beginLayer(opacity, null);
         defer self.endLayer(&below, opacity);
         try self.print(">", .{});
         const first = self.random.boolean();
@@ -752,7 +759,7 @@ const Case = struct {
                 const opacity = try self.paint(&style, true);
                 if (self.random.boolean()) style.matrix = style.matrix.times(try self.transform());
                 try self.print(">", .{});
-                const below = self.beginLayer(opacity);
+                const below = self.beginLayer(opacity, null);
                 try self.children(style, depth + 1);
                 self.endLayer(&below, opacity);
                 try self.print("</g>", .{});
@@ -764,16 +771,15 @@ const Case = struct {
         }
     }
 
+    /// What a clip path lets through, from 0 to 1, and how far off that may be.
     const Visible = struct {
-        part: [side_max * side_max]f64 = @splat(1),
+        part: [side_max * side_max]f64,
         slack: [side_max * side_max]f64 = @splat(0),
     };
 
     // A clip path and a group that uses it. The clip path has the group's
     // units but inherits what holds where it stands, which is the same here.
     fn clipped(self: *Case, parent: Style, depth: usize) anyerror!void {
-        const outside = self.visible;
-        defer self.visible = outside;
         self.clips += 1;
         const id = self.clips;
         const start = self.writer.end;
@@ -785,14 +791,12 @@ const Case = struct {
         var inside: Visible = .{ .part = @splat(0) };
         for (0..self.random.uintAtMost(usize, 2)) |_| try self.clipShape(style, &inside);
         try self.print("{s}</clipPath>", .{self.one(&.{ "", "<title>a</title>" })});
-        for (&self.visible.part, inside.part) |*part, other| part.* = @min(part.*, other);
-        for (&self.visible.slack, inside.slack) |*off, other| off.* += other;
         const middle = self.writer.end;
         try self.print("<g", .{});
         style = parent;
         const opacity = try self.paint(&style, true);
         try self.print(" clip-path='url(#c{d})'>", .{id});
-        const below = self.beginLayer(opacity);
+        const below = self.beginLayer(opacity, inside);
         try self.children(style, depth + 1);
         self.endLayer(&below, opacity);
         try self.print("</g>", .{});
@@ -832,7 +836,7 @@ const Case = struct {
             .{ self.one(&.{ "href", "xlink:href", "xlink:href='#no' href" }), id },
         );
         const opacity = try self.paint(&style, true);
-        const below = self.beginLayer(opacity);
+        const below = self.beginLayer(opacity, null);
         defer self.endLayer(&below, opacity);
         if (self.random.boolean()) style.matrix = style.matrix.times(try self.transform());
         const at = self.position();
@@ -854,7 +858,7 @@ const Case = struct {
             try self.print("<g", .{});
             try self.identify();
             const inner = try self.paint(&style, false);
-            const outside = self.beginLayer(inner);
+            const outside = self.beginLayer(inner, null);
             try self.print(">", .{});
             try self.children(style, depth + 1);
             try self.print("</g>", .{});
@@ -910,7 +914,6 @@ const Case = struct {
         var opacity = try self.paint(&style, may_hide);
         try self.draw(kind);
         if (style.fill == .none or style.stroke == .none) {
-            // Without a layer, so a clip path meets the edge itself.
             style.fill_opacity *= opacity;
             style.stroke_opacity *= opacity;
             opacity = 1;
@@ -919,39 +922,38 @@ const Case = struct {
             .normal, .markers, .@"fill stroke" => false,
             .stroke, .@"stroke markers", .@"markers stroke" => true,
         };
-        const below = self.beginLayer(opacity);
+        const below = self.beginLayer(opacity, null);
         if (stroke_first) self.stroke(style);
         if (kind != .line) self.fill(style);
         if (!stroke_first) self.stroke(style);
         self.endLayer(&below, opacity);
     }
 
-    /// What an element paints counts as one picture until its opacity applies.
+    /// What an element paints counts as one picture until its opacity and clip
+    /// path apply.
     const Layer = struct {
         pixels: [side_max * side_max][4]f64,
         tolerances: [side_max * side_max]f64,
-        visible: Visible,
+        clip: ?Visible,
     };
 
-    fn beginLayer(self: *Case, opacity: f64) ?Layer {
-        if (opacity == 1) return null;
+    fn beginLayer(self: *Case, opacity: f64, clip: ?Visible) ?Layer {
+        if (opacity == 1 and clip == null) return null;
         defer self.pixels = @splat(@splat(0));
         defer self.tolerances = @splat(0);
-        // A clip path applies to the picture, not to what it is made of.
-        defer self.visible = .{};
-        return .{ .pixels = self.pixels, .tolerances = self.tolerances, .visible = self.visible };
+        return .{ .pixels = self.pixels, .tolerances = self.tolerances, .clip = clip };
     }
 
     fn endLayer(self: *Case, layer: *const ?Layer, opacity: f64) void {
         const below = if (layer.*) |*below| below else return;
-        self.visible = below.visible;
         for (&self.pixels, below.pixels, 0..) |*pixel, under, i| {
             const tolerance = &self.tolerances[i];
-            const part = opacity * self.visible.part[i];
+            const part = opacity * if (below.clip) |*clip| clip.part[i] else 1;
+            const unsure = if (below.clip) |*clip| clip.slack[i] else 0;
             const rest = 1 - pixel[3] / 255 * part;
             for (pixel, under) |*channel, value| channel.* = channel.* * part + value * rest;
             // An error in alpha also counts for what is below.
-            const own = tolerance.* * part + self.visible.slack[i] * opacity;
+            const own = tolerance.* * part + unsure * opacity;
             tolerance.* = below.tolerances[i] + (if (under[3] == 0) own else own * 2) + 1;
         }
     }
@@ -1049,13 +1051,14 @@ const Case = struct {
         try self.print(" points='", .{});
         try self.listStart();
         const count = self.random.uintAtMost(usize, 7);
-        if (count != 0) self.begin();
+        // One point draws nothing, not even caps.
+        if (count > 1) self.begin();
         for (0..count) |_| {
             const p = self.position();
             try self.pair(p);
-            self.add(p);
+            if (count > 1) self.add(p);
         }
-        if (count != 0) self.contours[0].closed = closed;
+        if (count > 1) self.contours[0].closed = closed;
         try self.print("{s}'", .{self.one(&.{ "", " " })});
     }
 
@@ -1277,6 +1280,14 @@ const Case = struct {
             return .{ .color = channels(argb), .opacity = opacity * alpha };
         }
         const g = &self.gradients[paint_of.gradient];
+        if (g.stop_count == 1) {
+            // A color of its own, with or without a box or an area.
+            const color = g.stops[0].color;
+            return .{
+                .color = .{ color[0], color[1], color[2], 255 },
+                .opacity = opacity * color[3],
+            };
+        }
         var matrix = style.matrix;
         if (g.in_box) {
             var low: Point = @splat(math.inf(f64));
@@ -1292,7 +1303,10 @@ const Case = struct {
             if (!(size[0] > 0 and size[1] > 0)) return null;
             matrix = matrix.times(.{ .m = .{ size[0], 0, 0, size[1], low[0], low[1] } });
         }
-        matrix = matrix.times(g.matrix);
+        // One without any extent along an axis of its own counts as none.
+        const m = g.matrix.m;
+        if (@min(math.hypot(m[0], m[1]), math.hypot(m[2], m[3])) > 1e-7)
+            matrix = matrix.times(g.matrix);
         // Rounding can leave a trace of area where a transform leaves none.
         var norm: f64 = 0;
         for (matrix.m[0..4]) |v| norm += v * v;
@@ -1307,9 +1321,7 @@ const Case = struct {
         };
     }
 
-    fn blend(self: *Case, i: usize, source: Source, whole: f64, own_slack: f64) void {
-        const covered = @min(whole, self.visible.part[i]);
-        const edge_slack = own_slack + self.visible.slack[i];
+    fn blend(self: *Case, i: usize, source: Source, covered: f64, edge_slack: f64) void {
         var color = source.color;
         var spread: f64 = 0;
         var alpha = covered * source.opacity;
@@ -1761,9 +1773,28 @@ fn damage(case: *Case, bytes: []u8) []u8 {
     return bytes;
 }
 
-const Outcome = enum { drawn, refused };
+const Output = struct {
+    bytes: [side_max * side_max * 4]u8 = @splat(0xa5),
 
-fn walkOne(scratch: *svg.Scratch, seed: u64) !Outcome {
+    fn draw(self: *Output, gpa: Allocator, case: *const Case, text: []const u8, options: struct {
+        color: u32,
+        format: Document.Format = .bgra8_premul,
+    }) ![]const u8 {
+        var document: Document = try .parse(gpa, text, .{ .current_color = options.color });
+        defer document.deinit(gpa);
+        const len = case.width * case.height * options.format.bytesPerPixel();
+        const pixels = self.bytes[0..len];
+        try document.render(gpa, .{
+            .pixels = pixels,
+            .width = case.width,
+            .height = case.height,
+            .format = options.format,
+        });
+        return pixels;
+    }
+};
+
+fn walkOne(gpa: Allocator, seed: u64) !void {
     var prng: std.Random.DefaultPrng = .init(seed);
     var case: Case = undefined;
     try case.init(prng.random());
@@ -1771,20 +1802,8 @@ fn walkOne(scratch: *svg.Scratch, seed: u64) !Outcome {
     errdefer std.debug.print("svg walk {d} failed at {d} × {d}, color {x}:\n{s}\n", .{
         seed, case.width, case.height, case.current_color, text,
     });
-    var output: [side_max * side_max * 4]u8 = undefined;
-    const pixels = output[0 .. case.width * case.height * 4];
-    svg.render(
-        text,
-        scratch,
-        case.width,
-        case.height,
-        pixels,
-        case.current_color,
-    ) catch |err| switch (err) {
-        // Wide strokes along many curves can take more edges than there are.
-        error.PathCapacity => return .refused,
-        else => return err,
-    };
+    var output: Output = .{};
+    const pixels = try output.draw(gpa, &case, text, .{ .color = case.current_color });
     for (case.pixels[0 .. case.width * case.height], 0..) |expected, i| {
         for (expected, pixels[i * 4 ..][0..4]) |value, actual| {
             if (@abs(value - @as(f64, @floatFromInt(actual))) <= case.tolerances[i]) continue;
@@ -1799,44 +1818,38 @@ fn walkOne(scratch: *svg.Scratch, seed: u64) !Outcome {
         }
     }
 
-    var side: [side_max * side_max]u8 = undefined;
-    if (case.width == case.height) {
-        // A mask leaves the color to its user, so it is as strong as an opaque one.
-        try svg.render(text, scratch, case.width, case.height, pixels, 0xff000000);
-        try svg.mask(text, scratch, case.width, &side);
-        for (side[0 .. case.width * case.width], 0..) |alpha, i|
-            try testing.expectEqual(pixels[i * 4 + 3], alpha);
-    }
+    // Alpha alone is the same as with colors.
+    var other: Output = .{};
+    const levels = try other.draw(gpa, &case, text, .{
+        .color = case.current_color,
+        .format = .a8,
+    });
+    for (levels, 0..) |alpha, i| try testing.expectEqual(pixels[i * 4 + 3], alpha);
 
-    @memset(&output, 0xa5);
+    output = .{};
     const last = mem.findScalarLast(u8, text, '>').?;
     const end = if (mem.endsWith(u8, text, "-->")) mem.find(u8, text, "</svg").? else last;
     const cut = text[0..case.random.uintAtMost(usize, end)];
-    if (svg.render(
-        cut,
-        scratch,
-        case.width,
-        case.height,
-        pixels,
-        0,
-    )) |_| return error.AcceptedTruncation else |_| {}
+    if (output.draw(gpa, &case, cut, .{ .color = 0 })) |_|
+        return error.AcceptedTruncation
+    else |_| {}
     var copy: [case.text.len]u8 = undefined;
     @memcpy(copy[0..text.len], text);
     const damaged = damage(&case, copy[0..text.len]);
     errdefer std.debug.print("damaged: {s}\n", .{damaged});
-    svg.render(damaged, scratch, case.width, case.height, pixels, case.current_color) catch
-        try testing.expect(mem.allEqual(u8, &output, 0xa5));
-    return .drawn;
+    _ = output.draw(gpa, &case, damaged, .{ .color = case.current_color }) catch
+        try testing.expect(mem.allEqual(u8, &output.bytes, 0xa5));
 }
 
 test "campaign-svg: documents match their geometry, and damaged ones leave the output alone" {
     const campaign = testing.environ.getPosix("SVG_CAMPAIGN");
-    var scratch: svg.Scratch = undefined;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
     if (campaign) |value| if (std.fmt.parseInt(u64, value, 10)) |seed| {
-        return testing.expectEqual(.drawn, try walkOne(&scratch, seed));
+        return walkOne(arena.allocator(), seed);
     } else |_| {};
-    const count: usize = if (campaign == null) walks else campaign_walks;
-    var refused: usize = 0;
-    for (0..count) |seed| refused += @intFromBool(try walkOne(&scratch, seed) == .refused);
-    try testing.expect(refused * 50 <= count);
+    for (0..if (campaign == null) walks else campaign_walks) |seed| {
+        try walkOne(arena.allocator(), seed);
+        _ = arena.reset(.retain_capacity);
+    }
 }
