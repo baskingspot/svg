@@ -15,6 +15,7 @@ const Document = @import("Document.zig");
 const Elements = @import("Elements.zig");
 const Element = Elements.Element;
 const Key = Elements.Key;
+const blend = @import("filter/blend.zig");
 const outline = @import("outline.zig");
 const path = @import("path.zig");
 const Shader = @import("Shader.zig");
@@ -385,7 +386,7 @@ fn close(
         if (scope.get(.opacity)) |text| group.opacity = opacity(text);
         group.isolate = mem.eql(u8, scope.get(.isolation) orelse "", "isolate");
         if (scope.get(.@"mix-blend-mode")) |mode|
-            if (!mem.eql(u8, mode, "normal")) self.unsupported.insert(.blend_mode);
+            group.blend_mode = std.meta.stringToEnum(blend.Mode, mode) orelse .normal;
         if (scope.get(.filter)) |filter|
             if (!mem.eql(u8, filter, "none")) self.unsupported.insert(.filter);
     }

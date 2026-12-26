@@ -8,6 +8,7 @@ const math = std.math;
 
 const raster = @import("raster");
 
+const blend = @import("filter/blend.zig");
 const outline = @import("outline.zig");
 const Gradient = @import("Shader.zig").Gradient;
 const Transform = @import("Transform.zig");
@@ -33,12 +34,15 @@ pub const Group = struct {
     isolate: bool = false,
     clip: ?*const Clip = null,
     mask: ?*const Mask = null,
+    blend_mode: blend.Mode = .normal,
     first: ?*Node = null,
     last: ?*Node = null,
     /// Around all that the children draw, in their units. Null if that is nothing.
     ink: ?Box = null,
     /// Whether it draws only one color or gradient, so that nothing in it overlaps.
     is_single: bool = false,
+    /// Whether something in it blends with what is below the group, unless that is kept apart.
+    blends: bool = false,
     /// What box found, once it looked.
     object_box: ??Box = null,
 
@@ -57,13 +61,18 @@ pub const Group = struct {
     /// Whether the children can meet what is below one at a time.
     pub fn isPlain(group: *const Group) bool {
         return group.opacity == 1 and !group.isolate and group.clip == null and
-            group.mask == null;
+            group.mask == null and group.blend_mode == .normal;
     }
 
     /// Call when all children are there.
     pub fn close(group: *Group) void {
         var it = group.first;
         while (it) |node| : (it = node.next) {
+            if (node.content == .group) {
+                const inner = &node.content.group;
+                if (inner.blend_mode != .normal or (inner.isPlain() and inner.blends))
+                    group.blends = true;
+            }
             const child = switch (node.content) {
                 .path => |*path| path.ink(),
                 .group => |*inner| inner.inkInParent(),

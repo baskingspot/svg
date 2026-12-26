@@ -24,7 +24,6 @@ height: f32,
 unsupported: Features,
 
 pub const Feature = enum {
-    blend_mode,
     filter,
     foreign_object,
     image,
@@ -287,6 +286,16 @@ test "a circle of masks opens at the same reference from wherever it is entered"
     , 2, &.{ 0x27000000, 0xb6000000 });
 }
 
+test "blending reaches through plain groups and stops at those that are drawn on their own" {
+    try expectPixels(
+        \\viewBox='0 0 3 1' fill='blue'><style>.m{mix-blend-mode:multiply}</style>
+        \\<rect width='3' height='1' fill='red'/>
+        \\<g transform='scale(1)'><rect class='m' width='1' height='1'/></g>
+        \\<g opacity='.5'><rect class='m' x='1' width='1' height='1'/></g>
+        \\<g style='isolation:isolate'><rect class='m' x='2' width='1' height='1'/></g>
+    , 3, &.{ 0xff000000, 0xff7f0080, 0xff0000ff });
+}
+
 test "an image of another shape has the document in its middle, and rows keep their padding" {
     const bytes = head ++ "viewBox='0 0 1 1'><rect width='1' height='1' fill='#102030'/></svg>";
     var document: Document = try .parse(testing.allocator, bytes, .{});
@@ -317,7 +326,7 @@ const everything = head ++
     \\<path class='a' d='M0 0L9 9' stroke-dasharray='1 2' pathLength='20'/></g>
     \\<mask id='m'><circle r='7' fill='red'/></mask><mask id='n' mask='url(#m)'>
     \\<circle r='5' fill='red' mask='url(#n)'/></mask>
-    \\<g clip-path='url(#c)' mask='url(#n)'><use href='#r'/></g>
+    \\<g clip-path='url(#c)' mask='url(#n)' style='mix-blend-mode:screen'><use href='#r'/></g>
     \\<use href='#r' fill='context-fill'/><svg x='1' width='5' height='5'><use href='#r'/></svg>
     \\<text>a</text></svg>
 ;

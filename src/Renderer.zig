@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 
 const raster = @import("raster");
 
+const blend = @import("filter/blend.zig");
 const Layer = @import("Layer.zig");
 const Mask = Layer.Mask;
 const Rect = Layer.Rect;
@@ -90,9 +91,10 @@ pub fn draw(
         } else mask = other;
     }
     // A child that is alone cannot show through another one, and a mask without
-    // partly covered pixels cuts all children alike.
-    const is_direct = group.is_single or (group.opacity == 1 and !group.isolate and
-        (mask == null or mask.?.isCrisp()));
+    // partly covered pixels cuts all children alike. Blending depends on what is below.
+    const is_direct = group.blend_mode == .normal and !group.blends and
+        (group.is_single or (group.opacity == 1 and !group.isolate and
+            (mask == null or mask.?.isCrisp())));
     if (mask) |*m| {
         if (inner.mask) |outer| m.intersect(outer);
         inner.mask = m;
@@ -102,15 +104,20 @@ pub fn draw(
 
     var layer = try self.content(group, transform, inner.box);
     defer layer.deinit(self.gpa);
-    try self.spend(inner.box.area());
+    // Blending takes longer than the rest.
+    const cost: u64 = if (group.blend_mode == .normal) 1 else 4;
+    try self.spend(cost * inner.box.area());
     const width = inner.box.width();
     var y = inner.box.top;
-    while (y < inner.box.bottom) : (y += 1) Layer.composite(
-        inner.layer.row(y, inner.box.left, width),
-        layer.row(y, inner.box.left, width),
-        if (inner.mask) |m| m.row(y, inner.box.left, width) else null,
-        inner.opacity,
-    );
+    while (y < inner.box.bottom) : (y += 1) {
+        const below = inner.layer.row(y, inner.box.left, width);
+        const own = layer.row(y, inner.box.left, width);
+        const levels = if (inner.mask) |m| m.row(y, inner.box.left, width) else null;
+        if (group.blend_mode == .normal)
+            Layer.composite(below, own, levels, inner.opacity)
+        else
+            blend.blend(group.blend_mode, below, own, levels, inner.opacity);
+    }
 }
 
 /// What the children of a group draw in a box, on a layer of its own and

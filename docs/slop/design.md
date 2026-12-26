@@ -60,7 +60,7 @@ A layer is only a window on them. A group therefore looks the same on a layer of
 its own, and later features can draw any group into one with `Renderer.content`.
 
 A layer covers the pixels that its group can reach within the canvas and its
-clip path. Three kinds of group need none:
+clip path. Three kinds of group need none, unless they blend:
 
 - One that draws a single color or gradient, since nothing in it overlaps. Its
   opacity and clip path apply to that.
@@ -101,6 +101,18 @@ patterns, are still cut where drawing meets them.
 resvg reuses a mask or clip path by its id alone, even in another viewport where
 its percentages mean something else. We compare the viewport too.
 
+## Blending
+
+`mix-blend-mode` always gets a layer, and
+[the functions of `feBlend`](../../src/filter/blend.zig) put it on the one below.
+A group that contains blending needs a layer too if it has an opacity, clip path,
+mask, `isolation` or blend mode, because its content must not see what is below
+the group. `Tree.Group.blends` records that, and passes through groups that only
+have a transform. A nested `<svg>` that clips counts as such a group, as in resvg.
+
+Where the modes that keep a color's hue, saturation or luminosity leave the
+range, we follow the standard. resvg cuts off negative channels there.
+
 ## Memory
 
 Everything uses the caller's allocator. `parse` allocates in arenas and `render`
@@ -121,7 +133,7 @@ A definition that is kept for the next reference also keeps how deep it goes, si
 `limits.depth` bounds the stack that drawing needs as well as that of reading.
 Selectors have a budget of their own, one unit per comparison and byte.
 
-`render` counts pixels, edges, and visits to nodes. Its default grows with the
+`render` counts pixels, edges, and visits to nodes, and blended pixels four times. Its default grows with the
 image, because so does the work of a normal file.
 
 A path that breaks into too many dashes draws nothing, as in resvg.

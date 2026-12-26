@@ -1,3 +1,4 @@
+painting/mix-blend-mode/saturation.svg resvg cuts negative channels off where the standard pulls the color toward its gray.
 painting/stroke/control-points-clamping-1.svg resvg ignores a short curve handle, and raster follows it on purpose.
 painting/stroke/line-as-curve-2.svg resvg ignores a short curve handle, and raster follows it on purpose.
 structure/svg/negative-size.svg resvg 0.51.0 refuses this size, and its own tests skip the file.
