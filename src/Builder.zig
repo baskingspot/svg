@@ -527,7 +527,7 @@ fn svgElement(self: *Builder, scope: *const Scope, state: *const State, parent: 
         frame.group.clip = try self.viewport(x, y, size);
     var content = within(&frame, (Transform{ .e = x, .f = y }).multiply(viewTransform(e, size)));
     try self.children(scope, &inner, &content);
-    try self.close(&content, scope, state, &frame);
+    try self.close(&content, scope, &inner, &frame);
     try self.wrap(&frame, parent);
 }
 
