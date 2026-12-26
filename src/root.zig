@@ -1947,6 +1947,7 @@ test "unsupported effects after valid artwork leave caller pixels untouched" {
 
 test {
     _ = @import("css.zig");
+    _ = @import("filter/blend.zig");
     _ = @import("search_test.zig");
     _ = @import("value.zig");
     _ = @import("xml.zig");
