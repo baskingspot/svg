@@ -28,4 +28,6 @@ text/font-variation-settings/wght-100.svg resvg rounds edges to a quarter of a p
 text/text-decoration/tspan-decoration.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
 text/text/complex-graphemes-and-coordinates-list.svg A position in the middle of a letter with its marks does nothing here, as the file asks, and resvg tears them apart.
 text/text/glyph-splitting.svg resvg shapes all text in the script of its first letter, so Devanagari after Latin does not join.
+text/textPath/complex.svg The full stop of vertical text is in the upper right here, as in Japanese, and resvg puts it in the upper left.
 text/tref/link-to-a-complex-text.svg resvg rounds edges to a quarter of a pixel, which shows on thin letters, and ours are exact.
+text/writing-mode/tb-and-punctuation.svg The comma and full stop of vertical text are in the upper right here, as in Japanese, and resvg puts them in the upper left.
