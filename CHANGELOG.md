@@ -23,6 +23,10 @@ All notable changes to svg are recorded here. The format follows
 - `Document.render` takes less time again on curves and on strokes with many corners. Edges of curves change by a few levels.
 - `Document.render` draws straight into your pixels, which saves four bytes for each, except for `.a8` and rows with padding. An error leaves them undefined, so draw into a buffer of your own if you must keep the old image.
 
+### Fixed
+
+- `Document.render` no longer panics with `integer overflow` in ReleaseSafe builds on ARM.
+
 ### Removed
 
 - `render`, `mask`, `Scratch` and `side_max`. Use `Document.parse` and `Document.render`, with `.format = .bgra8_premul` for what `render` wrote and `.format = .a8` for what `mask` wrote. Files that they refused may now draw in part, so check `Document.unsupported`.
