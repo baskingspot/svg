@@ -20,6 +20,7 @@ All notable changes to svg are recorded here. The format follows
 ### Changed
 
 - `Document.render` takes about half the time on large files, and `Document.parse` no longer decodes images. `render` decodes those that show, each time, and counts them toward `memory_max` and `work_max`.
+- `Document.render` takes less time again on curves and on strokes with many corners. Edges of curves change by a few levels.
 - `Document.render` draws straight into your pixels, which saves four bytes for each, except for `.a8` and rows with padding. An error leaves them undefined, so draw into a buffer of your own if you must keep the old image.
 
 ### Removed

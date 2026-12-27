@@ -1257,10 +1257,12 @@ const Case = struct {
     }
 
     // Flattening moves curves a little, which can add or drop one strip where
-    // an edge passes its middle.
+    // an edge passes its middle. A chord lies up to 1/144 pixel outside its curve,
+    // so one beside a pixel can cover or uncover up to 1.8 levels of it.
     fn edgeSlack(self: *const Case, covered: f64) f64 {
         const edge = covered > 0 and covered < strips - 1e-9;
-        return if (self.curved and edge) 9 else 0;
+        if (!self.curved) return 0;
+        return if (edge) 9 else 2;
     }
 
     /// What fills a shape, with the gradient's units in pixels.
