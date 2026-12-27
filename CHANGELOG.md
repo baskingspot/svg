@@ -26,6 +26,7 @@ All notable changes to svg are recorded here. The format follows
 ### Fixed
 
 - svg compiles for macOS on ARM, where it failed with `Invalid type for value`.
+- `Document.render` no longer panics with `integer overflow` in ReleaseSafe builds on ARM.
 
 ### Removed
 

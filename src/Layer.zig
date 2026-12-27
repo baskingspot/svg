@@ -281,7 +281,9 @@ fn Block(comptime n: usize) type {
             const rest: Sums = ~@as(Bytes, @shuffle(u8, above, undefined, alpha_of));
             const below: Sums = @as(Bytes, @bitCast(pixels.*));
             const seen = byByte(below * rest + @as(Sums, @splat(127)));
-            pixels.* = @bitCast(above + @as(Bytes, @intCast(seen)));
+            // A premultiplied color is at most its alpha, so this never wraps. A checked add of
+            // bytes panics for no reason on aarch64 in Zig 0.17.1.
+            pixels.* = @bitCast(above +% @as(Bytes, @intCast(seen)));
         }
 
         /// The same as far as the levels say.
