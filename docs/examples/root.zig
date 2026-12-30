@@ -135,7 +135,7 @@ test "load a linked SVG file" {
 test "bound a parse" {
     const gpa = testing.allocator;
     const bytes = head ++
-        "<rect width='1' height='1'/><rect width='1' height='1'/></svg>";
+        "width='1' height='1'><rect width='1' height='1'/><rect width='1' height='1'/></svg>";
     var document: Document = try .parse(gpa, bytes, .{
         .limits = .{ .nodes = 10_000, .depth = 64, .pixels = 4 << 20 },
     });
