@@ -2,6 +2,8 @@
 //! here knows about SVG elements: the caller resolves them to a `Graph`.
 
 const std = @import("std");
+const assert = std.debug.assert;
+const print = std.debug.print;
 const math = std.math;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
@@ -58,6 +60,7 @@ pub const Input = union(enum) {
 
 /// Positions are those of the canvas that the layer is a part of. Colors are
 /// red, green and blue in sRGB.
+// ast-grep-ignore: public-struct-field-default -- SVG filter schema: linearRGB
 pub const Effect = struct {
     kind: Kind,
     /// The effect's subregion. What it paints elsewhere is dropped. Null is empty.
@@ -114,6 +117,7 @@ pub const Effect = struct {
 
     pub const Channel = enum { red, green, blue, alpha };
 
+    // ast-grep-ignore: public-struct-field-default -- SVG feDropShadow schema: black opaque
     pub const Shadow = struct {
         in: Input,
         offset: [2]f32,
@@ -202,7 +206,7 @@ pub const Function = union(enum) {
 /// region of the filter. The work counts reads of a pixel, about ten seconds
 /// for 1 << 32 of them, and what the graph costs is taken from it.
 pub fn apply(gpa: Allocator, graph: Graph, layer: Layer, work: *u64) Error!void {
-    std.debug.assert(layer.pixels.len == layer.box.area());
+    assert(layer.pixels.len == layer.box.area());
     // Offsets need room to reach past a side.
     if (@max(layer.box.width(), layer.box.height()) > 1 << 24) return error.LimitExceeded;
     const area = graph.region.meet(layer.box);
@@ -690,7 +694,7 @@ test "CSS functions" {
         },
     };
     for (cases) |case| {
-        errdefer std.debug.print("{t}\n", .{case[0]});
+        errdefer print("{t}\n", .{case[0]});
         var pixels = [_]Layer.Pixel{.{ 0, 100, 200, 255 }};
         var work: u64 = 2000;
         try apply(testing.allocator, .{

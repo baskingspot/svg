@@ -2,6 +2,7 @@
 //! `image`, and sampling follows resvg, down to which edges stay sharp.
 
 const std = @import("std");
+const Io = std.Io;
 const math = std.math;
 const mem = std.mem;
 const Allocator = mem.Allocator;
@@ -22,6 +23,7 @@ area: Tree.Path,
 source: *const Source,
 /// From pixels of the picture to the units of the area.
 transform: Transform,
+// ast-grep-ignore: public-struct-field-default -- SVG image schema: cubic smoothing
 smoothing: Smoothing = .cubic,
 
 pub const Smoothing = enum {
@@ -97,7 +99,7 @@ pub const Source = struct {
                 const Decoder = @field(image, @tagName(f)).Decoder;
                 const decoder = try scratch.create(Decoder);
                 defer scratch.destroy(decoder);
-                var reader: std.Io.Reader = .fixed(bytes);
+                var reader: Io.Reader = .fixed(bytes);
                 decoder.* = .init(&reader, .{ .limits = .{ .max_pixels = pixels_max.* } });
                 const config = decoder.decodeConfig() catch |err| return failure(err);
                 if (config.width == 0 or config.height == 0) return error.InvalidImage;
@@ -132,7 +134,7 @@ pub const Source = struct {
                 errdefer layer.deinit(gpa);
                 const decoder = try gpa.create(Decoder);
                 defer gpa.destroy(decoder);
-                var reader: std.Io.Reader = .fixed(file.bytes);
+                var reader: Io.Reader = .fixed(file.bytes);
                 decoder.* = .init(&reader, .{ .limits = .{ .max_pixels = source.area() } });
                 const config = decoder.decodeConfig() catch |err| return failure(err);
                 const work = try gpa.alloc(u8, config.work_len);

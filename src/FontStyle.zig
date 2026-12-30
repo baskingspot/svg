@@ -14,24 +14,43 @@ const value = @import("value.zig");
 const FontStyle = @This();
 
 /// As written.
-families: []const u8 = "",
-weight: f32 = 400,
-stretch: Fonts.Stretch = .normal,
-slant: Fonts.Slant = .normal,
-small_caps: bool = false,
+families: []const u8,
+weight: f32,
+stretch: Fonts.Stretch,
+slant: Fonts.Slant,
+small_caps: bool,
 /// The property of SVG 1.1 and that of CSS. Either can turn kerning off.
-kerning: bool = true,
-font_kerning: bool = true,
-optical_sizing: bool = true,
+kerning: bool,
+font_kerning: bool,
+optical_sizing: bool,
 /// As written.
-variations: []const u8 = "",
-anchor: Anchor = .start,
-baseline: Baseline = .auto,
+variations: []const u8,
+anchor: Anchor,
+baseline: Baseline,
 /// In user units or percent.
-letter_spacing: value.Length = .{ .number = 0 },
-word_spacing: value.Length = .{ .number = 0 },
-vertical: bool = false,
-smooth: bool = true,
+letter_spacing: value.Length,
+word_spacing: value.Length,
+vertical: bool,
+smooth: bool,
+
+/// The initial values of the SVG and CSS text properties.
+pub const initial: FontStyle = .{
+    .families = "",
+    .weight = 400,
+    .stretch = .normal,
+    .slant = .normal,
+    .small_caps = false,
+    .kerning = true,
+    .font_kerning = true,
+    .optical_sizing = true,
+    .variations = "",
+    .anchor = .start,
+    .baseline = .auto,
+    .letter_spacing = .{ .number = 0 },
+    .word_spacing = .{ .number = 0 },
+    .vertical = false,
+    .smooth = true,
+};
 
 pub const Anchor = enum { start, middle, end };
 

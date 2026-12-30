@@ -1,6 +1,7 @@
 //! Compressed files, as in `.svgz`. Reading them needs the build option `gzip`.
 
 const std = @import("std");
+const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const compress = @import("compress");
@@ -18,7 +19,7 @@ pub fn unpack(arena: Allocator, bytes: []const u8, max: *usize) Error![]const u8
     if (bytes.len < 18) return error.InvalidGzip;
     var out: std.ArrayList(u8) = .empty;
     const buffer = try arena.create(Reader.Buffer);
-    var input: std.Io.Reader = .fixed(bytes);
+    var input: Io.Reader = .fixed(bytes);
     var reader: Reader = .init(&input, buffer);
     defer max.* -|= out.items.len;
     // One more shows that there are too many.

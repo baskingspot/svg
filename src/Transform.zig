@@ -5,11 +5,17 @@ const math = std.math;
 
 const Transform = @This();
 
+// ast-grep-ignore: public-struct-field-default -- affine options: identity coefficients
 a: f64 = 1,
+// ast-grep-ignore: public-struct-field-default -- affine options: identity coefficients
 b: f64 = 0,
+// ast-grep-ignore: public-struct-field-default -- affine options: identity coefficients
 c: f64 = 0,
+// ast-grep-ignore: public-struct-field-default -- affine options: identity coefficients
 d: f64 = 1,
+// ast-grep-ignore: public-struct-field-default -- affine options: identity coefficients
 e: f64 = 0,
+// ast-grep-ignore: public-struct-field-default -- affine options: identity coefficients
 f: f64 = 0,
 
 /// The child acts on the point first, then the parent.

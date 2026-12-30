@@ -30,6 +30,7 @@ pub const Reflection = union(enum) {
     specular: struct { constant: f32 = 1, exponent: f32 = 1 },
 };
 
+// ast-grep-ignore: public-struct-field-default -- SVG lighting schema defaults
 pub const Lighting = struct {
     source: Source,
     reflection: Reflection,

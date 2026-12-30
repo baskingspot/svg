@@ -204,6 +204,7 @@ pub const Key = enum {
     }
 };
 
+// ast-grep-ignore: public-struct-field-default -- CSS schema: important defaults false
 pub const Property = struct { key: Key, important: bool = false, value: []const u8 };
 
 pub const Element = struct {
@@ -211,19 +212,19 @@ pub const Element = struct {
     /// Without its prefix.
     local: []const u8,
     up: ?*Element,
-    first: ?*Element = null,
-    last: ?*Element = null,
-    next: ?*Element = null,
-    previous: ?*Element = null,
+    first: ?*Element,
+    last: ?*Element,
+    next: ?*Element,
+    previous: ?*Element,
     attributes: []const xml.Attribute,
     /// The characters in it before the first child, and those after it.
-    text: []const u8 = "",
-    tail: []const u8 = "",
-    properties: []const Property = &.{},
+    text: []const u8,
+    tail: []const u8,
+    properties: []const Property,
     /// How often reading them again counts as an element.
-    cost: usize = 1,
+    cost: usize,
     /// What Builder.zig made of path data or points, so that references share it.
-    commands: ?[]const raster.Command = null,
+    commands: ?[]const raster.Command,
 
     pub fn get(element: *const Element, key: Key) ?[]const u8 {
         for (element.properties) |property| if (property.key == key) return property.value;
@@ -282,7 +283,16 @@ pub fn parse(arena: Allocator, bytes: []const u8, limits: *Limits) !Elements {
                 .tag = tagOf(start),
                 .local = start.name,
                 .up = current,
+                .first = null,
+                .last = null,
+                .next = null,
+                .previous = null,
                 .attributes = try arena.dupe(xml.Attribute, start.attributes),
+                .text = "",
+                .tail = "",
+                .properties = &.{},
+                .cost = 1,
+                .commands = null,
             };
             if (current) |up| {
                 element.previous = up.last;

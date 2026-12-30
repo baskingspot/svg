@@ -14,7 +14,7 @@ child: Allocator,
 /// Bytes that may still be allocated.
 left: usize,
 /// Whether an allocation failed because of the limit, and not in the child.
-exceeded: bool = false,
+exceeded: bool,
 
 /// Valid as long as this stays where it is.
 pub fn allocator(self: *Memory) Allocator {
@@ -74,7 +74,11 @@ fn free(context: *anyopaque, bytes: []u8, alignment: Alignment, address: usize) 
 
 test "only what is alive counts, however it grew, and the flag tells the limit apart" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
-    var memory: Memory = .{ .child = failing.allocator(), .left = 10_000 };
+    var memory: Memory = .{
+        .child = failing.allocator(),
+        .left = 10_000,
+        .exceeded = false,
+    };
     const gpa = memory.allocator();
     var list: std.ArrayList(u8) = .empty;
     for (0..400) |i| try list.append(gpa, @truncate(i));

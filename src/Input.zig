@@ -11,7 +11,7 @@ pub const Vec = @Vector(2, f64);
 pub const overflow: f64 = 0x1.ffffffp127;
 
 rest: []const u8,
-comma_allowed: bool = false,
+comma_allowed: bool,
 
 pub fn space(in: *Input) void {
     in.rest = std.mem.trimStart(u8, in.rest, " \t\r\n");

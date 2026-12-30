@@ -15,6 +15,16 @@ test:
 campaign *ARGS:
     zig build campaign -Doptimize=safe {{ ARGS }}
 
+[doc("Run microbenchmarks and build the comparison programs; args pass to testingx")]
+[group("bench")]
+bench *ARGS:
+    zig build bench -- {{ ARGS }}
+
+[doc("Run every microbenchmark once and build the comparison programs")]
+[group("bench")]
+bench-smoke:
+    zig build bench -- --benchtime=8x --count=1 --no-env
+
 # Packages go to the root, because ziglint checks everything below bench.
 [doc("Compare with resvg on its own test suite. Pass --add to list new matches, or the start of a path")]
 [group("test")]
@@ -26,6 +36,7 @@ score *ARGS:
 [group("lint")]
 lint:
     ziglint
+    baskingspot-lint src
     ziglint fmt --check src bench build.zig
     nix fmt -- --ci
     oxfmt --check README.md AGENTS.md .github
@@ -43,4 +54,4 @@ fmt:
 
 [doc("Everything CI runs")]
 [group("ci")]
-ci: test lint score
+ci: test bench-smoke lint score

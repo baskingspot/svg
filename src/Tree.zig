@@ -22,12 +22,17 @@ width: f32,
 height: f32,
 
 pub const Node = struct {
-    next: ?*Node = null,
+    next: ?*Node,
     content: Content,
 
     pub const Content = union(enum) { group: Group, image: Image, path: Path };
+
+    pub fn init(content: Content) Node {
+        return .{ .next = null, .content = content };
+    }
 };
 
+// ast-grep-ignore: public-struct-field-default -- SVG group schema: initial paint, empty links
 pub const Group = struct {
     /// From the units of the children to those of the parent.
     transform: Transform = .{},
@@ -131,6 +136,7 @@ pub const Group = struct {
 };
 
 /// Shows what lies in one of the shapes. They ignore their paint.
+// ast-grep-ignore: public-struct-field-default -- SVG clip schema: identity, no outer clip
 pub const Clip = struct {
     /// From the units of the shapes to those of the children it clips.
     transform: Transform = .{},
@@ -140,6 +146,7 @@ pub const Clip = struct {
 };
 
 /// Shows as much as the paint in the group is bright, or opaque.
+// ast-grep-ignore: public-struct-field-default -- SVG mask schema: luminance and identity
 pub const Mask = struct {
     /// A rectangle in the units of the children it masks. Outside it nothing shows.
     region: *const Clip,
@@ -159,6 +166,7 @@ pub const Mask = struct {
     }
 };
 
+// ast-grep-ignore: public-struct-field-default -- SVG path schema: initial fill and stroke
 pub const Path = struct {
     /// Contours stay open where the file does not close them.
     commands: []const raster.Command,
@@ -200,12 +208,14 @@ pub const Pattern = struct {
     transform: Transform,
 };
 
+// ast-grep-ignore: public-struct-field-default -- SVG fill schema: opaque nonzero
 pub const Fill = struct {
     paint: Paint,
     opacity: f32 = 1,
     rule: raster.Rule = .nonzero,
 };
 
+// ast-grep-ignore: public-struct-field-default -- SVG stroke schema: initial paint
 pub const Stroke = struct {
     paint: Paint,
     opacity: f32 = 1,

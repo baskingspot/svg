@@ -33,13 +33,13 @@
     // internet connectivity.
     .dependencies = .{
         .raster = .{
-            .url = "git+https://github.com/baskingspot/raster#04103fa1b87559a0ea38468bd94ad3c16aea015d",
-            .hash = "raster-0.0.0-N6U0YIB0AgCBnAWQYyQm7JoXzUp4N-J_xeAkJOto_ldz",
+            .url = "https://baskingspot.dev/raster/v0.1.0.tar.gz",
+            .hash = "raster-0.1.0-N6U0YDrWAgC28NiQvFW9PlzOLXkPZbxuH_t_5bQzYl6S",
         },
         // For the option `image`. It needs compress itself, so keep both at one version of that.
         .image = .{
-            .url = "git+https://github.com/baskingspot/image#8f285f329e5c9f4ada171584917152dab35807f4",
-            .hash = "image-0.1.0-wcK7jEecJwBq0Q9tpm-824qMg5B8lH89giuM0pemkBLx",
+            .url = "git+https://github.com/baskingspot/image#2da7c4b5d4f51a4e785b28ba0717f4aa86c68529",
+            .hash = "image-0.1.0-wcK7jEucJwDSZRlfwoPhOtDidFoThkzHkolr6npoC-Hy",
             .lazy = true,
         },
         // For the option `gzip`.
@@ -50,13 +50,19 @@
         },
         // For the option `text`. Both have one version of baskingspot/text.
         .text = .{
-            .url = "git+https://github.com/baskingspot/text#da49cf1ce70fc8c9ac580629fc029c505e7b4b48",
-            .hash = "text-0.0.0-Aw0luSd5FADxjVWVzYmarwgC0Qpza3AghKe2q7CrOZ_S",
+            .url = "https://baskingspot.dev/text/v0.1.0.tar.gz",
+            .hash = "text-0.1.0-Aw0lufGrFABVkGFftesfO2G8TMTyy94DDS2KVYoS0W0y",
             .lazy = true,
         },
         .font = .{
-            .url = "git+https://github.com/baskingspot/font#db528c0be9fa833b74bd3339a3f015d05de63658",
-            .hash = "font-0.0.0-oiPwjqjzCgAQ8yS8ctBeDq5HlRGojOoNSBYCFOv3ktm6",
+            .url = "https://baskingspot.dev/font/v0.1.0.tar.gz",
+            .hash = "font-0.1.0-oiPwjk6fCwBw2P-RFpXMsK0cKnX4Z3Kzr7XYtKP5hXmq",
+            .lazy = true,
+        },
+        // The test runner and benchmark engine. Only the root build uses them.
+        .testingx = .{
+            .url = "https://baskingspot.dev/testingx/v0.7.0.tar.gz",
+            .hash = "testingx-0.7.0-ib95-4v2AwAmagq2tdbOY0n26AVoHg3I8o-B04Dgstum",
             .lazy = true,
         },
     },

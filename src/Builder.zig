@@ -45,33 +45,64 @@ elements: *const Elements,
 options: *Document.Options,
 typefaces: *Typefaces,
 /// The id of an element of the root, if the others are not to be drawn.
-only: ?[]const u8 = null,
-unsupported: Document.Features = .empty,
+only: ?[]const u8,
+unsupported: Document.Features,
 /// Elements drawn, and what else takes as long.
-nodes: usize = 0,
+nodes: usize,
 /// Elements and references around the one being read.
-depth: usize = 0,
+depth: usize,
 /// The greatest depth since the closest definition around began.
-deepest: usize = 0,
+deepest: usize,
 /// Definitions where they stand, which is what they inherit from.
-scopes: std.AutoHashMapUnmanaged(*Element, *const Scope) = .empty,
-gradients: std.AutoHashMapUnmanaged(*Element, Server) = .empty,
-clips: std.AutoHashMapUnmanaged(*Element, Cached) = .empty,
+scopes: std.AutoHashMapUnmanaged(*Element, *const Scope),
+gradients: std.AutoHashMapUnmanaged(*Element, Server),
+clips: std.AutoHashMapUnmanaged(*Element, Cached),
 masks: std.AutoHashMapUnmanaged(*Element, struct {
     view: [2]f64,
     height: usize,
     mask: ?*const Tree.Mask,
-}) = .empty,
+}),
 /// Elements whose own filter shows them again. They go without it.
-circles: std.AutoHashMapUnmanaged(*Element, void) = .empty,
-cycles: Cycles = .{},
+circles: std.AutoHashMapUnmanaged(*Element, void),
+cycles: Cycles,
 /// Of paths with markers, by their commands.
-corners: std.AutoHashMapUnmanaged([*]const raster.Command, []const vertices.Vertex) = .empty,
-pictures: Picture.Cache = .{},
+corners: std.AutoHashMapUnmanaged([*]const raster.Command, []const vertices.Vertex),
+pictures: Picture.Cache,
 /// Room for the path being read.
-commands: std.ArrayList(raster.Command) = .empty,
+commands: std.ArrayList(raster.Command),
 /// And for its dashes.
-dashes: std.ArrayList(f64) = .empty,
+dashes: std.ArrayList(f64),
+
+pub fn init(
+    arena: Allocator,
+    scratch: Allocator,
+    elements: *const Elements,
+    options: *Document.Options,
+    typefaces: *Typefaces,
+) Builder {
+    return .{
+        .arena = arena,
+        .scratch = scratch,
+        .elements = elements,
+        .options = options,
+        .typefaces = typefaces,
+        .only = null,
+        .unsupported = .empty,
+        .nodes = 0,
+        .depth = 0,
+        .deepest = 0,
+        .scopes = .empty,
+        .gradients = .empty,
+        .clips = .empty,
+        .masks = .empty,
+        .circles = .empty,
+        .cycles = .empty,
+        .corners = .empty,
+        .pictures = .empty,
+        .commands = .empty,
+        .dashes = .empty,
+    };
+}
 
 const Cached = struct { view: [2]f64, height: usize, clip: ?*const Tree.Clip };
 
@@ -133,7 +164,7 @@ const Style = struct {
     /// At the start, in the middle and at the end.
     markers: [3]?*Element = @splat(null),
     smoothing: Image.Smoothing = .cubic,
-    font: FontStyle = .{},
+    font: FontStyle = .initial,
 
     fn init(self: *const Builder, element: *const Element, inherited: ?*const Style) Style {
         const initial: Style = .{
@@ -220,13 +251,23 @@ pub const State = struct {
     /// Width and height that percentages refer to.
     view: [2]f64,
     /// What a `<use>` asks of the `<svg>` it refers to.
-    use_size: [2]?f64 = .{ null, null },
+    use_size: [2]?f64,
     /// Whether this is in a clip path, where only the shapes count.
-    clipping: bool = false,
+    clipping: bool,
     /// What context-fill and context-stroke refer to.
-    context: ?*Context = null,
+    context: ?*Context,
     /// Definitions that led here. One of them again is a circle.
-    within: ?*const Definition = null,
+    within: ?*const Definition,
+
+    pub fn init(view: [2]f64) State {
+        return .{
+            .view = view,
+            .use_size = .{ null, null },
+            .clipping = false,
+            .context = null,
+            .within = null,
+        };
+    }
 };
 
 /// For a pattern, the element is the one that its content comes from.
@@ -239,10 +280,10 @@ pub const Context = struct {
     transform: Transform,
     /// The element itself if its markers take the paint, and its box once
     /// something asked for it.
-    path: ?*const Tree.Path = null,
-    box: ??Box = null,
+    path: ?*const Tree.Path,
+    box: ??Box,
     /// Whether a gradient or pattern depends on where the content is.
-    placed: bool = false,
+    placed: bool,
     /// Gradients and patterns in units of the element's box, which only its
     /// content decides, and the transform from the element to the path.
     late: std.ArrayList(struct {
@@ -250,16 +291,32 @@ pub const Context = struct {
         transform: Transform,
         path: *Tree.Path,
         use: Use,
-    }) = .empty,
+    }),
+
+    pub fn init(scope: *const Scope, state: *const State, transform: Transform) Context {
+        return .{
+            .scope = scope,
+            .state = state,
+            .transform = transform,
+            .path = null,
+            .box = null,
+            .placed = false,
+            .late = .empty,
+        };
+    }
 };
 
 const Use = enum { fill, stroke };
 
 /// A group whose children are still coming.
 pub const Frame = struct {
-    group: Tree.Group = .{},
+    group: Tree.Group,
     /// From the units of the children to those of the outermost group.
-    transform: Transform = .{},
+    transform: Transform,
+
+    pub fn init(transform: Transform) Frame {
+        return .{ .group = .{}, .transform = transform };
+    }
 };
 
 pub fn build(self: *Builder) (Error || error{InvalidSize})!Tree {
@@ -268,10 +325,10 @@ pub fn build(self: *Builder) (Error || error{InvalidSize})!Tree {
     const size = try self.rootSize(&scope);
     const view = viewBox(root) orelse
         value.ViewBox{ .x = 0, .y = 0, .width = size.width, .height = size.height };
-    var top: Frame = .{};
+    var top: Frame = .init(.{});
     if (self.isShown(&scope)) {
-        const around: State = .{ .view = .{ size.width, size.height } };
-        const state: State = .{ .view = .{ view.width, view.height } };
+        const around: State = .init(.{ size.width, size.height });
+        const state: State = .init(.{ view.width, view.height });
         top.transform = self.transformOf(&scope, .transform, &around)
             .multiply(fit(view, aspectRatio(root), size.width, size.height));
         top.group.transform = top.transform;
@@ -289,7 +346,7 @@ pub fn build(self: *Builder) (Error || error{InvalidSize})!Tree {
             } } };
             top.group.append(node);
         };
-        var frame: Frame = .{ .transform = top.transform };
+        var frame: Frame = .init(top.transform);
         if (self.only) |id| {
             if (self.elements.ids.get(id)) |e| if (e != root)
                 try self.add(e, try self.place(e.up.?), &state, &frame);
@@ -320,7 +377,7 @@ fn rootSize(self: *Builder, scope: *const Scope) !Size {
     const e = scope.element;
     const fallback: [2]f64 = .{ 100, 100 };
     const box = viewBox(e);
-    const state: State = .{ .view = if (box) |b| .{ b.width, b.height } else fallback };
+    const state: State = .init(if (box) |b| .{ b.width, b.height } else fallback);
     const width = self.lengthOf(scope, .width, &state);
     const height = self.lengthOf(scope, .height, &state);
     var size: Size = .{
@@ -445,7 +502,7 @@ fn close(
     if (group.isPlain() and group.transform.isIdentity()) return parent.group.adopt(group);
     if (group.first == null and group.filters.len == 0) return;
     const node = try self.arena.create(Tree.Node);
-    node.* = .{ .content = .{ .group = group.* } };
+    node.* = .init(.{ .group = group.* });
     parent.group.append(node);
 }
 
@@ -468,7 +525,9 @@ fn clip(self: *Builder, e: *Element, around: *const State, object: *Tree.Group) 
     defer self.depth -= 1;
     const scope = try self.place(e);
     const definition: Definition = .{ .element = e, .up = around.within };
-    const state: State = .{ .view = around.view, .clipping = true, .within = &definition };
+    var state: State = .init(around.view);
+    state.clipping = true;
+    state.within = &definition;
     var result: Tree.Clip = .{ .root = .{} };
     if (e.get(.transform)) |text| {
         if (!isRegular(value.transform(text) orelse return null)) return null;
@@ -491,7 +550,7 @@ fn clip(self: *Builder, e: *Element, around: *const State, object: *Tree.Group) 
     const around_deepest = self.deepest;
     self.deepest = self.depth;
     defer self.deepest = @max(self.deepest, around_deepest);
-    var frame: Frame = .{};
+    var frame: Frame = .init(.{});
     try self.children(scope, &state, &frame);
     frame.group.close();
     result.root = frame.group;
@@ -526,7 +585,8 @@ fn mask(
     defer self.depth -= 1;
     const scope = try self.place(e);
     const definition: Definition = .{ .element = e, .up = around.within };
-    const state: State = .{ .view = around.view, .within = &definition };
+    var state: State = .init(around.view);
+    state.within = &definition;
     const region_boxed = !mem.eql(u8, e.get(.maskUnits) orelse "", "userSpaceOnUse");
     const content_boxed = mem.eql(u8, e.get(.maskContentUnits) orelse "", "objectBoundingBox");
     const next = try self.maskOf(scope, &state);
@@ -545,7 +605,7 @@ fn mask(
         box = object.box() orelse return null;
         if (!box.hasArea()) return null;
     }
-    const units: State = if (region_boxed) .{ .view = .{ 1, 1 } } else state;
+    const units: State = if (region_boxed) .init(.{ 1, 1 }) else state;
     var x = self.lengthOf(scope, .x, &units) orelse -0.1 * units.view[0];
     var y = self.lengthOf(scope, .y, &units) orelse -0.1 * units.view[1];
     var width = self.lengthOf(scope, .width, &units) orelse 1.2 * units.view[0];
@@ -566,7 +626,7 @@ fn mask(
     if (mem.eql(u8, scope.get(.@"mask-type") orelse "", "alpha")) {
         result.kind = .alpha;
     } else if (scope.style.linear_light) result.kind = .linear_luminance;
-    var frame: Frame = .{};
+    var frame: Frame = .init(.{});
     try self.children(scope, &state, &frame);
     frame.group.close();
     result.root = frame.group;
@@ -620,7 +680,7 @@ fn useElement(self: *Builder, scope: *const Scope, state: *const State, parent: 
     const x = self.lengthOf(scope, .x, state) orelse 0;
     const y = self.lengthOf(scope, .y, state) orelse 0;
     var frame = self.open(scope, state, parent);
-    var context: Context = .{ .scope = scope, .state = state, .transform = frame.transform };
+    var context: Context = .init(scope, state, frame.transform);
     if (target.tag == .symbol) {
         if (state.clipping) return;
         const symbol: Scope = .init(self, target, scope);
@@ -688,7 +748,7 @@ pub fn wrap(self: *Builder, frame: *Frame, parent: *Frame) Error!void {
     if (frame.group.first == null) return;
     frame.group.close();
     const node = try self.arena.create(Tree.Node);
-    node.* = .{ .content = .{ .group = frame.group } };
+    node.* = .init(.{ .group = frame.group });
     parent.group.append(node);
 }
 
@@ -852,12 +912,8 @@ fn markers(
         try self.corners.put(self.scratch, p.commands.ptr, found);
         break :blk found;
     };
-    var context: Context = .{
-        .scope = scope,
-        .state = state,
-        .transform = frame.transform,
-        .path = p,
-    };
+    var context: Context = .init(scope, state, frame.transform);
+    context.path = p;
     var inner = state.*;
     inner.use_size = .{ null, null };
     inner.context = &context;
@@ -946,7 +1002,7 @@ fn marker(
             cost = self.nodes - before;
         }
         const node = try self.arena.create(Tree.Node);
-        node.* = .{ .content = .{ .group = inner.group } };
+        node.* = .init(.{ .group = inner.group });
         frame.group.append(node);
     }
 }
@@ -959,7 +1015,7 @@ fn hidesOverflow(scope: *const Scope) bool {
 
 pub fn pathNode(self: *Builder, commands: []const raster.Command, hull: Box) Error!*Tree.Node {
     const node = try self.arena.create(Tree.Node);
-    node.* = .{ .content = .{ .path = .{ .commands = commands, .hull = hull } } };
+    node.* = .init(.{ .path = .{ .commands = commands, .hull = hull } });
     return node;
 }
 
@@ -1424,8 +1480,9 @@ fn readPattern(
     try self.enter();
     defer self.depth -= 1;
     const definition: Definition = .{ .element = source, .up = state.within };
-    const inner: State = .{ .view = state.view, .within = &definition };
-    var frame: Frame = .{};
+    var inner: State = .init(state.view);
+    inner.within = &definition;
+    var frame: Frame = .init(.{});
     try self.children(try self.place(source), &inner, &frame);
     if (frame.group.first == null) return .none;
     frame.group.close();

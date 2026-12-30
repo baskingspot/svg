@@ -26,13 +26,15 @@ const Picture = @This();
 width: f64,
 height: f64,
 /// How much deeper drawing goes, as with a clip path.
-depth: usize = 0,
+depth: usize,
 content: union(enum) { image: *const Image.Source, tree: Tree.Group },
 
 /// What load found, for elements and for links as written.
 pub const Cache = struct {
-    elements: std.AutoHashMapUnmanaged(*const Elements.Element, ?Picture) = .empty,
-    links: std.StringHashMapUnmanaged(?Picture) = .empty,
+    elements: std.AutoHashMapUnmanaged(*const Elements.Element, ?Picture),
+    links: std.StringHashMapUnmanaged(?Picture),
+
+    pub const empty: Cache = .{ .elements = .empty, .links = .empty };
 };
 
 /// What the `href` of an element leads to. Null if that is nothing to draw,
@@ -83,10 +85,12 @@ fn follow(builder: *Builder, link: []const u8) Error!?Picture {
     return .{
         .width = @floatFromInt(source.width),
         .height = @floatFromInt(source.height),
+        .depth = 0,
         .content = .{ .image = source },
     };
 }
 
+// ast-grep-ignore: public-struct-field-default -- options: fragment and font policy
 pub const Part = struct {
     /// The id of an element, if the rest is not to be drawn.
     only: ?[]const u8 = null,
@@ -119,17 +123,17 @@ pub fn document(builder: *Builder, bytes: []const u8, part: Part) Error!?Picture
             error.OutOfMemory, error.LimitExceeded => |e| return e,
             error.InvalidXml, error.InvalidSvg => return null,
         };
-    var inner: Builder = .{
-        .arena = builder.arena,
-        .scratch = builder.scratch,
-        .elements = &elements,
-        .options = &options,
-        .typefaces = builder.typefaces,
-        .only = part.only,
-        .nodes = builder.nodes,
-        .depth = builder.depth,
-        .deepest = builder.depth,
-    };
+    var inner: Builder = .init(
+        builder.arena,
+        builder.scratch,
+        &elements,
+        &options,
+        builder.typefaces,
+    );
+    inner.only = part.only;
+    inner.nodes = builder.nodes;
+    inner.depth = builder.depth;
+    inner.deepest = builder.depth;
     defer builder.nodes = inner.nodes;
     const tree = inner.build() catch |err| switch (err) {
         error.OutOfMemory, error.LimitExceeded => |e| return e,
@@ -171,6 +175,7 @@ pub fn addPlain(
     group.append(node);
 }
 
+// ast-grep-ignore: public-struct-field-default -- options: SVG aspect and visibility
 pub const Place = struct {
     /// Where it goes. It needs an area.
     box: Box,
@@ -209,7 +214,7 @@ pub fn add(
         } },
         .tree => |tree| {
             const content = try builder.arena.create(Tree.Node);
-            content.* = .{ .content = .{ .group = tree } };
+            content.* = .init(.{ .group = tree });
             content.content.group.transform = transform.multiply(tree.transform);
             // What it draws does not blend with what is below, nor go beyond its
             // box, which is also what effects of the element refer to.

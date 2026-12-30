@@ -4,12 +4,14 @@
 
 const std = @import("std");
 const ArrayList = std.ArrayList;
+const print = std.debug.print;
 const mem = std.mem;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
 pub const Error = error{ InvalidXml, LimitExceeded } || Allocator.Error;
 
+// ast-grep-ignore: public-struct-field-default -- options bag: XML readers override one limit
 pub const Options = struct {
     /// Of one element. Each is compared with the others.
     max_attributes: usize = 256,
@@ -65,16 +67,16 @@ pub const Reader = struct {
     max_attributes: usize,
     /// Bytes that entities may still add.
     expansion: usize,
-    entities: std.StringHashMapUnmanaged([]const u8) = .empty,
+    entities: std.StringHashMapUnmanaged([]const u8),
     /// Where to go on after each entity around the current place.
-    returns: [nesting_max]Return = undefined,
-    nesting: usize = 0,
-    open: ArrayList(Open) = .empty,
-    bindings: ArrayList(Binding) = .empty,
-    attributes: ArrayList(Attribute) = .empty,
-    seen_root: bool = false,
+    returns: [nesting_max]Return,
+    nesting: usize,
+    open: ArrayList(Open),
+    bindings: ArrayList(Binding),
+    attributes: ArrayList(Attribute),
+    seen_root: bool,
     /// The last tag was empty.
-    pending_end: bool = false,
+    pending_end: bool,
 
     const Return = struct { rest: []const u8, depth: usize };
     const Open = struct { name: []const u8, bindings: usize };
@@ -88,6 +90,14 @@ pub const Reader = struct {
             .rest = mem.cutPrefix(u8, bytes, "\xef\xbb\xbf") orelse bytes,
             .max_attributes = options.max_attributes,
             .expansion = options.max_expansion,
+            .entities = .empty,
+            .returns = undefined,
+            .nesting = 0,
+            .open = .empty,
+            .bindings = .empty,
+            .attributes = .empty,
+            .seen_root = false,
+            .pending_end = false,
         };
         try self.declaration();
         try self.notes();
@@ -641,7 +651,7 @@ fn expectEvents(expected: []const u8, bytes: []const u8) !void {
 fn expectFailure(expected: Error, bytes: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    errdefer std.debug.print("{s}\n", .{bytes});
+    errdefer print("{s}\n", .{bytes});
     try testing.expectError(expected, dump(arena.allocator(), bytes, .{}));
 }
 

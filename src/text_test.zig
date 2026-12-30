@@ -3,6 +3,7 @@
 //! the many ways to lay text out, see bench/resvg.
 
 const std = @import("std");
+const print = std.debug.print;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
@@ -236,7 +237,7 @@ test "running out of memory in text leaks nothing" {
 
 test "broken fonts end in some image" {
     var prng: std.Random.DefaultPrng = .init(testing.random_seed);
-    errdefer std.debug.print("seed {d}\n", .{testing.random_seed});
+    errdefer print("seed {d}\n", .{testing.random_seed});
     const random = prng.random();
     var pixels: [256]u8 = undefined;
     for (0..2000) |_| {

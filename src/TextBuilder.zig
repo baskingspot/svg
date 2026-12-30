@@ -47,20 +47,20 @@ scale: f64,
 /// Lines go down. As in resvg, they are laid out from left to right, with the
 /// middle of the letters at zero, and then turned.
 is_vertical: bool,
-nodes: std.ArrayList(Node) = .empty,
-ranges: std.ArrayList(Range) = .empty,
+nodes: std.ArrayList(Node),
+ranges: std.ArrayList(Range),
 /// Of all characters, even those that do not show.
-places: []Place = &.{},
+places: []Place,
 /// Only those that show. As in resvg, they take dx, dy and rotate from the
 /// places one by one, but x and y with those that do not.
-bytes: std.ArrayList(u8) = .empty,
-scalars: std.ArrayList(u21) = .empty,
-spans: std.ArrayList(Span) = .empty,
-chunks: std.ArrayList(Chunk) = .empty,
+bytes: std.ArrayList(u8),
+scalars: std.ArrayList(u21),
+spans: std.ArrayList(Span),
+chunks: std.ArrayList(Chunk),
 /// Text along paths so far. Zero stands for the lines around it.
-flows: u32 = 0,
-box: ?Box = null,
-drawings: std.ArrayList(Drawing) = .empty,
+flows: u32,
+box: ?Box,
+drawings: std.ArrayList(Drawing),
 
 /// Characters between two tags.
 const Node = struct {
@@ -132,6 +132,16 @@ pub fn add(builder: *Builder, scope: *const Scope, state: *const State, frame: *
         .state = state,
         .scale = math.hypot(t.a, t.b) * math.hypot(t.c, t.d),
         .is_vertical = scope.style.font.vertical,
+        .nodes = .empty,
+        .ranges = .empty,
+        .places = &.{},
+        .bytes = .empty,
+        .scalars = .empty,
+        .spans = .empty,
+        .chunks = .empty,
+        .flows = 0,
+        .box = null,
+        .drawings = .empty,
     };
     var around: Around = .{ .scope = scope, .preserve = false, .lines = @splat(null) };
     // A line of any element around goes on through the text, with the text's paint.

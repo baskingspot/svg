@@ -42,6 +42,7 @@ pub const Feature = enum {
 };
 pub const Features = std.EnumSet(Feature);
 
+// ast-grep-ignore: public-struct-field-default -- options bag: parse callers override one knob
 pub const Options = struct {
     /// What currentColor means outside of the file, as 0xAARRGGBB.
     current_color: u32 = 0xff000000,
@@ -70,6 +71,7 @@ pub const Loader = struct {
 
 /// Files beyond them fail with error.LimitExceeded. SVG images count towards
 /// the limits of the document around them.
+// ast-grep-ignore: public-struct-field-default -- options bag: callers tighten one resource limit
 pub const Limits = struct {
     elements: usize = 1_000_000,
     /// Attributes of one element.
@@ -111,15 +113,15 @@ pub fn parse(gpa: Allocator, bytes: []const u8, options: Options) ParseError!Doc
     var own = options;
     const plain = try gzip.unpack(scratch.allocator(), bytes, &own.limits.unpacked);
     const elements: Elements = try .parse(scratch.allocator(), plain, &own.limits);
-    var typefaces: Typefaces = .{ .gpa = gpa };
+    var typefaces: Typefaces = .init(gpa);
     defer typefaces.deinit();
-    var builder: Builder = .{
-        .arena = arena.allocator(),
-        .scratch = scratch.allocator(),
-        .elements = &elements,
-        .options = &own,
-        .typefaces = &typefaces,
-    };
+    var builder: Builder = .init(
+        arena.allocator(),
+        scratch.allocator(),
+        &elements,
+        &own,
+        &typefaces,
+    );
     const tree = try builder.build();
     return .{
         .arena = arena.state,
@@ -148,6 +150,7 @@ pub const Format = enum {
     }
 };
 
+// ast-grep-ignore: public-struct-field-default -- options bag: render callers override one knob
 pub const Target = struct {
     pixels: []u8,
     width: usize,
@@ -185,6 +188,7 @@ pub fn render(self: *const Document, gpa: Allocator, target: Target) RenderError
         .child = gpa,
         .left = target.memory_max orelse
             (1 << 30) + 64 * @sizeOf(Layer.Pixel) * width * height,
+        .exceeded = false,
     };
     self.renderWithin(memory.allocator(), target, stride) catch |err|
         return if (err == error.OutOfMemory and memory.exceeded) error.LimitExceeded else err;

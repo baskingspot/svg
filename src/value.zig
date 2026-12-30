@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const ascii = std.ascii;
+const print = std.debug.print;
 const math = std.math;
 const mem = std.mem;
 const testing = std.testing;
@@ -12,6 +13,7 @@ const Transform = @import("Transform.zig");
 pub const Error = error{InvalidValue};
 
 /// The bits of 0xAARRGGBB, without premultiplication.
+// ast-grep-ignore: public-struct-field-default -- SVG color schema: omitted alpha is opaque
 pub const Color = packed struct(u32) { b: u8, g: u8, r: u8, a: u8 = 255 };
 
 pub const ColorValue = union(enum) {
@@ -34,6 +36,7 @@ pub const Paint = union(enum) {
 
 pub const Unit = enum { none, em, ex, px, in, cm, mm, pt, pc, percent };
 
+// ast-grep-ignore: public-struct-field-default -- SVG length schema: user units
 pub const Length = struct { number: f64, unit: Unit = .none };
 
 pub const Origin = struct { x: Length, y: Length };
@@ -42,6 +45,7 @@ pub const ViewBox = struct { x: f64, y: f64, width: f64, height: f64 };
 
 pub const Align = enum { min, mid, max };
 
+// ast-grep-ignore: public-struct-field-default -- SVG aspect schema: xMidYMid meet
 pub const AspectRatio = struct {
     x: Align = .mid,
     y: Align = .mid,
@@ -836,7 +840,7 @@ const names_of_colors: std.StaticStringMap(u24) = .initComptime(.{
 });
 
 fn expectColor(expected: ?u32, bytes: []const u8) !void {
-    errdefer std.debug.print("{s}\n", .{bytes});
+    errdefer print("{s}\n", .{bytes});
     const found: ?u32 = if (color(bytes)) |c| @bitCast(c.color) else null;
     try testing.expectEqual(expected, found);
 }
@@ -880,7 +884,7 @@ test "paint is a color, a keyword or a reference with a fallback" {
         .{ "url(#a) nothing", null },
         .{ "url(#a) none none", null },
     }) |case| {
-        errdefer std.debug.print("{s}\n", .{case[0]});
+        errdefer print("{s}\n", .{case[0]});
         try testing.expectEqualDeep(case[1], paint(case[0]));
     }
     for ([_]struct { []const u8, []const u8, ?Fallback }{
@@ -890,7 +894,7 @@ test "paint is a color, a keyword or a reference with a fallback" {
         .{ "url(\"#a)\") currentColor", "a)", .current },
         .{ "url(#0-1) red", "0-1", .{ .color = red } },
     }) |case| {
-        errdefer std.debug.print("{s}\n", .{case[0]});
+        errdefer print("{s}\n", .{case[0]});
         const server = paint(case[0]).?.server;
         try testing.expectEqualStrings(case[1], server.id);
         try testing.expectEqualDeep(case[2], server.fallback);
@@ -921,7 +925,7 @@ test "numbers, lengths, angles and lists of them" {
         .{ "1em", null },
         .{ "1 2", null },
     }) |case| {
-        errdefer std.debug.print("{s}\n", .{case[0]});
+        errdefer print("{s}\n", .{case[0]});
         try testing.expectEqual(case[1], number(case[0]));
     }
     for ([_]struct { []const u8, ?Length }{
@@ -930,7 +934,7 @@ test "numbers, lengths, angles and lists of them" {
         .{ "5pc", .{ .number = 5, .unit = .pc } }, .{ "5p", null },
         .{ "5 px", null },                         .{ "5none", null },
     }) |case| {
-        errdefer std.debug.print("{s}\n", .{case[0]});
+        errdefer print("{s}\n", .{case[0]});
         try testing.expectEqualDeep(case[1], length(case[0]));
     }
     try testing.expectEqual(90, angle("90").?);
@@ -952,7 +956,7 @@ test "numbers, lengths, angles and lists of them" {
 }
 
 fn expectTransform(expected: [6]f64, bytes: []const u8) !void {
-    errdefer std.debug.print("{s}\n", .{bytes});
+    errdefer print("{s}\n", .{bytes});
     const t = transform(bytes).?;
     for (expected, [_]f64{ t.a, t.b, t.c, t.d, t.e, t.f }) |want, found| {
         try testing.expectApproxEqAbs(want, found, 1e-12);
@@ -984,7 +988,7 @@ test "transforms apply from right to left" {
         "none",
         "scale(1e300) scale(1e300)",
     }) |bad| {
-        errdefer std.debug.print("{s}\n", .{bad});
+        errdefer print("{s}\n", .{bad});
         try testing.expectEqual(null, transform(bad));
     }
 }
@@ -1008,7 +1012,7 @@ test "an origin has an axis for each word" {
         .{ "1 2 3 4", null },
         .{ "", null },
     }) |case| {
-        errdefer std.debug.print("{s}\n", .{case[0]});
+        errdefer print("{s}\n", .{case[0]});
         try testing.expectEqualDeep(case[1], transformOrigin(case[0]));
     }
 }
@@ -1112,7 +1116,7 @@ test "filter lists" {
         .{ "url()", &.{}, false },
         .{ "url", &.{}, false },
     }) |case| {
-        errdefer std.debug.print("{s}\n", .{case[0]});
+        errdefer print("{s}\n", .{case[0]});
         var it: Filters = .init(case[0]);
         for (case[1]) |want| try testing.expectEqualDeep(want, (try it.next()).?);
         if (case[2]) try testing.expectEqual(null, try it.next()) else {

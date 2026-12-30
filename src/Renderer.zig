@@ -31,10 +31,10 @@ work: u64,
 far: Rect,
 scratch: raster.GrowingScratch,
 /// Of the path being drawn.
-commands: std.ArrayList(raster.Command) = .empty,
+commands: std.ArrayList(raster.Command),
 /// Files that were decoded for this image, as one can show many times. Null for
 /// a broken one.
-pictures: std.AutoHashMapUnmanaged(*const Image.Source, ?Layer) = .empty,
+pictures: std.AutoHashMapUnmanaged(*const Image.Source, ?Layer),
 
 pub fn init(gpa: Allocator, work: u64, canvas: Rect) Renderer {
     // As far as resvg goes.
@@ -46,7 +46,14 @@ pub fn init(gpa: Allocator, work: u64, canvas: Rect) Renderer {
         .right = canvas.right + x,
         .bottom = canvas.bottom + y,
     };
-    return .{ .gpa = gpa, .work = work, .far = far, .scratch = .init(gpa, .{}) };
+    return .{
+        .gpa = gpa,
+        .work = work,
+        .far = far,
+        .scratch = .init(gpa, .{}),
+        .commands = .empty,
+        .pictures = .empty,
+    };
 }
 
 pub fn deinit(self: *Renderer) void {
@@ -66,6 +73,7 @@ const edge = 16;
 const dashes_max = 1 << 21;
 
 /// Where to draw, and how much of it shows.
+// ast-grep-ignore: public-struct-field-default -- options: unmasked full opacity
 pub const Target = struct {
     layer: *const Layer,
     /// Pixels that may change, all of them on the layer.

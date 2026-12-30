@@ -1,4 +1,4 @@
-//! An SVG renderer that draws what resvg draws to caller-owned pixels, with no C.
+//! An SVG renderer in Zig that draws what resvg draws to caller-owned pixels, with no C.
 
 const options = @import("options");
 

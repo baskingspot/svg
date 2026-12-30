@@ -24,6 +24,7 @@ fallback: ?*const fn (
 ) Allocator.Error!?Face = null,
 
 /// An OpenType font.
+// ast-grep-ignore: public-struct-field-default -- OpenType schema: collection index zero
 pub const Face = struct {
     bytes: []const u8,
     /// Which one of a collection.
@@ -34,6 +35,7 @@ pub const Face = struct {
     }
 };
 
+// ast-grep-ignore: public-struct-field-default -- options: normal font request
 pub const Request = struct {
     /// The best one first. Empty if the file names none.
     families: []const Family,
