@@ -4,6 +4,11 @@ const svg = @import("svg");
 const Document = svg.Document;
 const testingx = @import("testingx");
 
+pub fn benchmarkMain(b: *testingx.B) !void {
+    try b.add("Document/Parse", benchmarkDocumentParse);
+    try b.add("Document/Render", benchmarkDocumentRender);
+}
+
 const source =
     "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'>" ++
     "<defs><linearGradient id='g'><stop stop-color='#123456'/>" ++

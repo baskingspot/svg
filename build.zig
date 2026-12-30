@@ -46,6 +46,7 @@ pub fn build(b: *std.Build) void {
     });
     const run_bare = b.addRunArtifact(bare_tests);
     run_bare.addPassthruArgs();
+    run_bare.setEnvironmentVariable("TESTINGX_ALLOW_EMPTY_FILTER", "1");
     test_step.dependOn(&run_bare.step);
 
     const seed = b.option(u64, "seed", "Replay one campaign seed");

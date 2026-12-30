@@ -101,6 +101,7 @@ fn fromStrikes(
     return .{ .{
         .width = @floatFromInt(bitmap.width),
         .height = @floatFromInt(bitmap.height),
+        .depth = 0,
         .content = .{ .image = source },
     }, .{
         .a = scale,
@@ -154,7 +155,7 @@ fn fromLayers(
         .stops = try builder.scratch.alloc(colr.Stop, 256),
     };
     try writer.print("<svg xmlns='http://www.w3.org/2000/svg'>", .{});
-    writer.write(root, .{}, 0) catch |err| switch (err) {
+    writer.write(root, .identity, 0) catch |err| switch (err) {
         error.OutOfMemory, error.LimitExceeded => |e| return e,
         else => return null,
     };
@@ -276,7 +277,7 @@ const Writer = struct {
     fn fill(self: *Writer, id: u16, to: colr.Affine, paint: colr.Node, inner: colr.Affine) !void {
         try self.shape(id, to);
         // Gradients are in the units of the path, which may lie differently.
-        const back = to.inverse() orelse colr.Affine{};
+        const back = to.inverse() orelse colr.Affine.identity;
         try self.brush(paint, back.compose(inner));
     }
 
