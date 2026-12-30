@@ -5,6 +5,8 @@ All notable changes to svg are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-30
+
 ### Added
 
 - `Document`, which parses an SVG file as resvg does and draws it at any size, in five pixel formats, with your allocator. `Document.render` draws straight into your pixels when their format and rows allow it. An error leaves them undefined. `Document.unsupported` lists what it left out.
