@@ -2,8 +2,8 @@
 
 const std = @import("std");
 const mem = std.mem;
-const testing = std.testing;
 const Allocator = mem.Allocator;
+const testing = std.testing;
 
 const svg = @import("svg");
 const Document = svg.Document;
@@ -30,7 +30,8 @@ fn load(
     link: []const u8,
 ) Allocator.Error!?[]const u8 {
     if (!mem.eql(u8, link, "icon.svg")) return null;
-    return try arena.dupe(u8, icon);
+    const bytes = try arena.dupe(u8, icon);
+    return bytes;
 }
 
 test "rasterize a simple SVG" {
