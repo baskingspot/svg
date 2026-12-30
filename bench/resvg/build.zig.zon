@@ -6,8 +6,8 @@
     .dependencies = .{
         .svg = .{ .path = "../.." },
         .image = .{
-            .url = "git+https://github.com/baskingspot/image#8f285f329e5c9f4ada171584917152dab35807f4",
-            .hash = "image-0.1.0-wcK7jEecJwBq0Q9tpm-824qMg5B8lH89giuM0pemkBLx",
+            .url = "git+https://github.com/baskingspot/image#2da7c4b5d4f51a4e785b28ba0717f4aa86c68529",
+            .hash = "image-0.1.0-wcK7jEucJwDSZRlfwoPhOtDidFoThkzHkolr6npoC-Hy",
         },
         .resvg = .{
             .url = "git+https://github.com/linebender/resvg?ref=v0.51.0#b923c756ac3fbbbac9d456a1485bdd8158438b7f",

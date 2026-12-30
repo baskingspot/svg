@@ -29,9 +29,9 @@ state: *const State,
 /// The box of what the filter applies to if the effects take it as their unit.
 unit: ?Box,
 region: Box,
-list: std.ArrayList(effects.Effect) = .empty,
+list: std.ArrayList(effects.Effect),
 /// The latest effect with each name.
-results: std.StringHashMapUnmanaged(u32) = .empty,
+results: std.StringHashMapUnmanaged(u32),
 
 /// The filters of an element whose children are in the group. Null if it
 /// refers to none that works, which hides the element.
@@ -166,6 +166,8 @@ fn element(b: *Builder, e: *Element, state: *const State, object: ?Box) Error!?e
         .state = &inner,
         .unit = if (scaled) object orelse return null else null,
         .region = region,
+        .list = .empty,
+        .results = .empty,
     };
     defer self.results.deinit(b.scratch);
     const place = try b.place(source);
@@ -547,7 +549,7 @@ fn picture(self: *FilterBuilder, scope: *const Scope, region: Box) Error!?*const
     defer b.depth -= 1;
     const id = value.href(link) orelse return self.file(scope, region);
     const shown = b.elements.ids.get(id) orelse return null;
-    var frame: Builder.Frame = .{};
+    var frame: Builder.Frame = .init(.{});
     try b.add(shown, try b.place(shown.up orelse return null), self.state, &frame);
     if (frame.group.first == null) return null;
     frame.group.close();

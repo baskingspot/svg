@@ -10,6 +10,7 @@ const pixel = @import("pixel.zig");
 /// Red, green, blue and alpha, the order of the random numbers.
 const Channels = @Vector(4, f32);
 
+// ast-grep-ignore: public-struct-field-default -- SVG feTurbulence schema defaults
 pub const Turbulence = struct {
     kind: enum { turbulence, fractal_noise } = .turbulence,
     /// Per pixel. A negative one makes no noise at all.

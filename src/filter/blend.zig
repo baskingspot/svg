@@ -1,6 +1,7 @@
 //! The blend modes of Compositing and Blending Level 1.
 
 const std = @import("std");
+const print = std.debug.print;
 const testing = std.testing;
 
 const Pixel = @import("../Layer.zig").Pixel;
@@ -173,7 +174,7 @@ test "each mode mixes opaque colors as the standard defines" {
     for (cases) |case| {
         var result = backdrop;
         blend(case[0], &result, &source, null, 1);
-        errdefer std.debug.print("{t}\n", .{case[0]});
+        errdefer print("{t}\n", .{case[0]});
         for (case[1], result[0][0..3]) |expected, actual| {
             try testing.expect(@abs(@as(i32, expected) - actual) <= 1);
         }

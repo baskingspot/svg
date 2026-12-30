@@ -19,8 +19,18 @@ pub fn build(b: *std.Build) void {
     addFeatures(b, module, target, optimize, features);
     if (!is_root) return;
 
+    // Only the root build fetches the test runner and benchmark engine.
+    const testingx_dep = b.dependencyLazy("testingx", .{ .target = target }) catch null;
+    const test_runner: ?std.Build.Step.Compile.TestRunner = if (testingx_dep) |dep|
+        .{ .path = dep.path("src/runner.zig"), .mode = .simple }
+    else
+        null;
+
     const test_step = b.step("test", "Run the unit tests");
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module })).step);
+    const tests = b.addTest(.{ .root_module = module, .test_runner = test_runner });
+    const run_tests = b.addRunArtifact(tests);
+    run_tests.addPassthruArgs();
+    test_step.dependOn(&run_tests.step);
     const bare = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -28,22 +38,45 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "raster", .module = raster(b, target, optimize) }},
     });
     addFeatures(b, bare, target, optimize, .{});
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{
+    const bare_tests = b.addTest(.{
         .name = "bare",
         .root_module = bare,
+        .test_runner = test_runner,
         .filters = &.{"without decoders"},
-    })).step);
+    });
+    const run_bare = b.addRunArtifact(bare_tests);
+    run_bare.addPassthruArgs();
+    test_step.dependOn(&run_bare.step);
 
     const seed = b.option(u64, "seed", "Replay one campaign seed");
     const campaign = b.addRunArtifact(b.addTest(.{
         .root_module = module,
+        .test_runner = test_runner,
         .filters = &.{"campaign-svg:"},
     }));
     campaign.setEnvironmentVariable("SVG_CAMPAIGN", if (seed) |s| b.fmt("{d}", .{s}) else "all");
     b.step("campaign", "Compare many seeded SVGs with their geometry").dependOn(&campaign.step);
 
     // blank replaces the rasterizer's output with empty masks, so its time is the front end's.
-    const bench = b.step("bench", "Build the programs that bench/run.py and bench/perf.py run");
+    const bench = b.step("bench", "Run microbenchmarks and build the comparison programs");
+    if (b.lazyImport(@This(), "testingx")) |testingx| {
+        const dep = testingx_dep orelse unreachable;
+        const bench_mod = b.createModule(.{
+            .root_source_file = b.path("src/root.zig"),
+            .target = target,
+            .optimize = .fast,
+            .imports = &.{.{ .name = "raster", .module = raster(b, target, .fast) }},
+        });
+        addFeatures(b, bench_mod, target, .fast, .{});
+        const run_bench = testingx.addBench(b, .{
+            .module = dep.module("testingx"),
+            .root_source_file = b.path("src/bench.zig"),
+            .imports = &.{.{ .name = "svg", .module = bench_mod }},
+            .target = target,
+        });
+        run_bench.addPassthruArgs();
+        bench.dependOn(&run_bench.step);
+    }
     const blank = b.createModule(.{
         .root_source_file = b.path("bench/blank.zig"),
         .target = target,

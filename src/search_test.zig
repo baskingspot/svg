@@ -5,6 +5,8 @@
 //! the union of what the nib sweeps, of joins and of caps, on a grid of points.
 
 const std = @import("std");
+const print = std.debug.print;
+const Io = std.Io;
 const math = std.math;
 const mem = std.mem;
 const Allocator = mem.Allocator;
@@ -157,7 +159,7 @@ const Bend = struct { in: ?Point = null, out: ?Point = null, smooth: bool = fals
 
 const Case = struct {
     random: std.Random,
-    writer: std.Io.Writer,
+    writer: Io.Writer,
     text: [32 * 1024]u8 = undefined,
     width: usize,
     height: usize,
@@ -369,7 +371,7 @@ const Case = struct {
         var opacity: f64 = 1;
         var hidden_element = false;
         var css: [512]u8 = undefined;
-        var list: std.Io.Writer = .fixed(&css);
+        var list: Io.Writer = .fixed(&css);
         const Property = enum {
             fill,
             color,
@@ -487,7 +489,7 @@ const Case = struct {
         }
         if (mem.endsWith(u8, name, "dasharray")) {
             var value: Value = .{ .dash_count = self.random.uintAtMost(usize, 3) };
-            var text: std.Io.Writer = .fixed(buffer);
+            var text: Io.Writer = .fixed(buffer);
             for (value.dashes[0..value.dash_count], 0..) |*length, i| {
                 length.* = self.short(0, 7);
                 if (i == 0) length.* += 0.3171;
@@ -1801,7 +1803,7 @@ fn walkOne(gpa: Allocator, seed: u64) !void {
     var case: Case = undefined;
     try case.init(prng.random());
     const text = case.writer.buffered();
-    errdefer std.debug.print("svg walk {d} failed at {d} × {d}, color {x}:\n{s}\n", .{
+    errdefer print("svg walk {d} failed at {d} × {d}, color {x}:\n{s}\n", .{
         seed, case.width, case.height, case.current_color, text,
     });
     var output: Output = .{};
@@ -1809,7 +1811,7 @@ fn walkOne(gpa: Allocator, seed: u64) !void {
     for (case.pixels[0 .. case.width * case.height], 0..) |expected, i| {
         for (expected, pixels[i * 4 ..][0..4]) |value, actual| {
             if (@abs(value - @as(f64, @floatFromInt(actual))) <= case.tolerances[i]) continue;
-            std.debug.print("({d}, {d}): expected {any}, found {any}, within {d}\n", .{
+            print("({d}, {d}): expected {any}, found {any}, within {d}\n", .{
                 i % case.width,
                 i / case.width,
                 expected,
@@ -1838,7 +1840,7 @@ fn walkOne(gpa: Allocator, seed: u64) !void {
     var copy: [case.text.len]u8 = undefined;
     @memcpy(copy[0..text.len], text);
     const damaged = damage(&case, copy[0..text.len]);
-    errdefer std.debug.print("damaged: {s}\n", .{damaged});
+    errdefer print("damaged: {s}\n", .{damaged});
     _ = output.draw(gpa, &case, damaged, .{ .color = case.current_color }) catch
         try testing.expect(mem.allEqual(u8, &output.bytes, 0xa5));
 }

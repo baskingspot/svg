@@ -18,10 +18,12 @@ const Cycles = @This();
 const Link = struct { from: *const Element, to: *const Element };
 const Targets = std.array_hash_map.Auto(*Element, void);
 
-links: std.AutoHashMapUnmanaged(Link, void) = .empty,
+links: std.AutoHashMapUnmanaged(Link, void),
 /// Definitions seen, and whether the search is still inside of them.
-visits: std.AutoHashMapUnmanaged(*const Element, bool) = .empty,
-is_done: bool = false,
+visits: std.AutoHashMapUnmanaged(*const Element, bool),
+is_done: bool,
+
+pub const empty: Cycles = .{ .links = .empty, .visits = .empty, .is_done = false };
 
 /// Few files refer to a definition from another one, so search when the first does.
 pub fn has(self: *Cycles, builder: *Builder, from: *const Element, to: *Element) !bool {

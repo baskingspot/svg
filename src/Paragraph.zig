@@ -27,8 +27,8 @@ offsets: []const u32,
 ranks: []const u32,
 /// In one script and direction each, and all upright or none.
 runs: []const Run,
-glyphs: std.ArrayList(Glyph) = .empty,
-known: std.ArrayList(struct { font: Font, clusters: []const Cluster }) = .empty,
+glyphs: std.ArrayList(Glyph),
+known: std.ArrayList(struct { font: Font, clusters: []const Cluster }),
 
 const Run = struct {
     first: u32,
@@ -71,14 +71,14 @@ pub const Cluster = struct {
     width: f64,
     advance: f64,
     /// Vertical text turns the others by 90 degrees.
-    is_upright: bool = false,
+    is_upright: bool,
     state: enum {
         found,
         /// The font has no glyph for some character.
         missing,
         /// The font package cannot shape it with this font.
         refused,
-    } = .found,
+    },
 };
 
 /// The characters must be valid UTF-8, and at least one.
@@ -151,6 +151,8 @@ pub fn init(
         .offsets = offsets,
         .ranks = ranks,
         .runs = runs.items,
+        .glyphs = .empty,
+        .known = .empty,
     };
 }
 
@@ -263,6 +265,7 @@ fn fill(self: *Paragraph, clusters: []const Cluster, others: []const Cluster) Er
                     .glyphs = .{ 0, 0 },
                     .width = 0,
                     .advance = 0,
+                    .is_upright = false,
                     .state = .refused,
                 });
                 at = @min(next, end);
@@ -360,6 +363,7 @@ fn shapeRun(
                 .glyphs = .{ 0, 0 },
                 .width = 0,
                 .advance = 0,
+                .is_upright = false,
                 .state = .refused,
             }),
         };
@@ -376,6 +380,8 @@ fn shapeRun(
             .glyphs = undefined,
             .width = 0,
             .advance = 0,
+            .is_upright = false,
+            .state = .found,
         };
         while (i < found.len and found[i].cluster == offset) : (i += 1) {
             const glyph = found[i];

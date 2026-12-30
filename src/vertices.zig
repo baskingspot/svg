@@ -13,7 +13,7 @@ const Vec = @Vector(2, f64);
 pub const Vertex = struct {
     at: Vec,
     /// Halfway between the directions of the path before and after it, in radians.
-    angle: f64 = 0,
+    angle: f64,
     /// Closing a contour adds no vertex, except at the end of the path.
     is_marked: bool,
 };
@@ -53,7 +53,11 @@ pub fn find(gpa: Allocator, commands: []const Command) ![]Vertex {
                 .end = back(to, &.{ vec(c.control2), vec(c.control1), from }),
             },
         };
-        vertex.* = .{ .at = to, .is_marked = command != .close or i == commands.len - 1 };
+        vertex.* = .{
+            .at = to,
+            .angle = 0,
+            .is_marked = command != .close or i == commands.len - 1,
+        };
         from = to;
     }
     if (commands.len != 0)

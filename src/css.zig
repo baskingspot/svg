@@ -5,6 +5,8 @@
 const std = @import("std");
 const ArrayList = std.ArrayList;
 const ascii = std.ascii;
+const print = std.debug.print;
+const Io = std.Io;
 const mem = std.mem;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
@@ -398,7 +400,7 @@ const Scanner = struct {
 
 fn expectDeclarations(expected: []const u8, bytes: []const u8) !void {
     var buffer: [256]u8 = undefined;
-    var out: std.Io.Writer = .fixed(&buffer);
+    var out: Io.Writer = .fixed(&buffer);
     var it: Declarations = .init(bytes);
     while (it.next()) |found| {
         const mark = if (found.important) "!" else "";
@@ -499,7 +501,7 @@ test "selectors match elements by name, attribute and place" {
         .{ "svg g g g g rect", "", 0x000006 },
         .{ "g#a * *", "3456", 0x010001 },
     }) |case| {
-        errdefer std.debug.print("{s}\n", .{case[0]});
+        errdefer print("{s}\n", .{case[0]});
         const text = try mem.concat(arena.allocator(), u8, &.{ case[0], "{a:b}" });
         const sheet: Sheet = try .parse(arena.allocator(), text);
         try testing.expectEqual(1, sheet.rules.len);
@@ -530,7 +532,7 @@ test "a sheet drops a selector it cannot read, but not the ones beside it" {
         .{ "a", "" },
         .{ "}a{b:1}c{d:2}", "d=2 | " },
     }) |case| {
-        errdefer std.debug.print("{s}\n", .{case[0]});
+        errdefer print("{s}\n", .{case[0]});
         const sheet: Sheet = try .parse(arena.allocator(), case[0]);
         var out: ArrayList(u8) = .empty;
         for (sheet.rules) |rule| {

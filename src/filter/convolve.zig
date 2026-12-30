@@ -10,6 +10,7 @@ const Color = pixel.Color;
 
 pub const EdgeMode = enum { duplicate, wrap, mirror, none };
 
+// ast-grep-ignore: public-struct-field-default -- SVG feConvolveMatrix schema defaults
 pub const Convolution = struct {
     columns: u32,
     rows: u32,

@@ -21,11 +21,21 @@ const Typefaces = @This();
 
 /// The shaper frees memory in any order, so this must not be an arena.
 gpa: Allocator,
-opened: std.ArrayList(*Typeface) = .empty,
-sources: std.ArrayList(*Source) = .empty,
+opened: std.ArrayList(*Typeface),
+sources: std.ArrayList(*Source),
 /// For decoding bitmaps.
-room: ?*struct { rows: font.color.Scratch, pixels: [font.color.pixels_max]u8 } = null,
-choices: std.HashMapUnmanaged(Key, *const Choice, Key.Context, 80) = .empty,
+room: ?*struct { rows: font.color.Scratch, pixels: [font.color.pixels_max]u8 },
+choices: std.HashMapUnmanaged(Key, *const Choice, Key.Context, 80),
+
+pub fn init(gpa: Allocator) Typefaces {
+    return .{
+        .gpa = gpa,
+        .opened = .empty,
+        .sources = .empty,
+        .room = null,
+        .choices = .empty,
+    };
+}
 
 pub fn deinit(self: *Typefaces) void {
     if (features.text) for (self.opened.items) |typeface| {
@@ -140,6 +150,9 @@ fn load(self: *Typefaces, builder: *Builder, face: Face, axes: []const Axis) Err
         .em = @floatFromInt(em),
         .metrics = .init(&metrics, @floatFromInt(em)),
         .colors = .init(face.bytes, face.index, &shaper.face, place.normalized[0..place.count]),
+        .glyphs = .empty,
+        .points = .empty,
+        .shaped = .empty,
     };
     self.opened.appendAssumeCapacity(typeface);
     return typeface;
@@ -161,10 +174,10 @@ pub const Typeface = struct {
     em: f64,
     metrics: Metrics,
     colors: ColorGlyph.Tables,
-    glyphs: std.AutoHashMapUnmanaged(u16, Drawing) = .empty,
-    points: std.ArrayList(font.Point) = .empty,
+    glyphs: std.AutoHashMapUnmanaged(u16, Drawing),
+    points: std.ArrayList(font.Point),
     /// Room for what the shaper returns.
-    shaped: std.ArrayList(font.Shaper.Glyph) = .empty,
+    shaped: std.ArrayList(font.Shaper.Glyph),
 
     pub fn glyph(self: *Typeface, builder: *Builder, id: u16) Error!Drawing {
         if (self.glyphs.get(id)) |known| return known;

@@ -32,6 +32,7 @@ const Kind = union(enum) {
     circles: struct { radius: f64, center: [2]f64, growth: f64 },
 };
 
+// ast-grep-ignore: public-struct-field-default -- SVG gradient schema: initial values
 pub const Gradient = struct {
     line: union(enum) {
         linear: struct { from: [2]f64, to: [2]f64 },

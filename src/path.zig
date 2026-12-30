@@ -1,6 +1,8 @@
 //! SVG path data. Positions are f64 until a command holds them.
 
 const std = @import("std");
+const assert = std.debug.assert;
+const print = std.debug.print;
 const math = std.math;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
@@ -20,7 +22,7 @@ pub fn append(
     data: []const u8,
 ) !void {
     var path: Path = .{ .gpa = gpa, .commands = commands };
-    var input: Input = .{ .rest = data };
+    var input: Input = .{ .rest = data, .comma_allowed = false };
     var repeat: u8 = 0;
     input.space();
     if (input.rest.len != 0 and std.ascii.toUpper(input.rest[0]) != 'M') return;
@@ -165,8 +167,8 @@ const Path = struct {
         // count there, keeping the original angle for the curve itself.
         const turns = if (1 - distance <= math.floatEps(f64)) 2 else span / (math.pi / 2.0);
         const count: usize = @intFromFloat(@max(1, @ceil(turns - 1e-12)));
-        std.debug.assert(count >= 1);
-        std.debug.assert(count <= 4);
+        assert(count >= 1);
+        assert(count <= 4);
         const step = (if (sweep) span else -span) / @as(f64, @floatFromInt(count));
         const tangent = scale(4.0 / 3.0 * @tan(step / 4));
         var previous = path.current;
@@ -287,7 +289,7 @@ test "a path ends before a mistake, and only finite output is valid" {
         },
         .{ "M1 2H5V9h1e L1 1", 3 }, .{ "M1 2H5V9Q3 4zL1 1", 3 },  .{ "M1 2H5V9M3M4 4L5 5", 3 },
     }) |case| {
-        errdefer std.debug.print("{s}\n", .{case[0]});
+        errdefer print("{s}\n", .{case[0]});
         const commands = try parse(case[0], &out);
         try testing.expectEqual(case[1], commands.len);
         try testing.expectEqual(raster.Point{ .x = 5, .y = 9 }, commands[2].line);
