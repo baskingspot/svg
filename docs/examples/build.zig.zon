@@ -1,0 +1,17 @@
+.{
+    .name = .svg_guide,
+    .version = "0.0.0",
+    .fingerprint = 0xfa6d8bc83b7d1e4a,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .svg = .{
+            .path = "../..",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "root.zig",
+        "fixtures",
+    },
+}

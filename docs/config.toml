@@ -1,0 +1,23 @@
+# The svg guide, served at baskingspot.dev/svg/. The theme and the site
+# build come from baskingspot-docs; the router in baskingspot/site serves
+# /svg/...
+base_url = "https://baskingspot.dev/svg"
+theme = "baskingspot"
+title = "svg"
+description = "An SVG renderer in Zig that draws what resvg draws to caller-owned pixels, with no C."
+
+generate_feeds = false
+build_search_index = false
+
+[markdown]
+insert_anchor_links = "heading"
+
+[markdown.highlighting]
+# An unknown fence language is a build error, not an unhighlighted block.
+error_on_missing_language = true
+light_theme = "github-light"
+dark_theme = "github-dark"
+
+[extra]
+repo = "baskingspot/svg"
+api = true
