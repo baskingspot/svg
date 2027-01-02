@@ -41,10 +41,11 @@ pub fn read(
     state: *const State,
     object: *Tree.Group,
 ) Error!?[]const effects.Filter {
+    // A box before the filter lookup measures the same paths once per plain group around them.
+    var it: value.Filters = .init(scope.get(.filter) orelse return &.{});
+    const box = if (object.box()) |b| (if (b.hasArea()) b else null) else null;
     var result: std.ArrayList(effects.Filter) = .empty;
     var broken = false;
-    const box = if (object.box()) |b| (if (b.hasArea()) b else null) else null;
-    var it: value.Filters = .init(scope.get(.filter) orelse return &.{});
     while (it.next() catch return &.{}) |item| {
         try builder.count(1);
         switch (item) {

@@ -420,6 +420,20 @@ test "blending reaches through plain groups and stops at those that are drawn on
     , 3, &.{ 0xff000000, 0xff7f0080, 0xff0000ff });
 }
 
+test "a group without a filter leaves its object box until needed" {
+    const gpa = testing.allocator;
+    var document: Document = try .parse(gpa, head ++
+        \\viewBox='0 0 6 4'><g transform='translate(1 0)'>
+        \\<g><path d='M0 0C0 4 4 4 4 0Z'/></g></g></svg>
+    , .{});
+    defer document.deinit(gpa);
+    // The transform keeps the group in the tree. Its ink box includes the control points.
+    const group = &document.tree.root.first.?.content.group;
+    try testing.expectEqual(4, group.ink.?.bottom);
+    try testing.expect(group.object_box == null);
+    try testing.expectEqual(3, group.box().?.bottom);
+}
+
 test "a filter works on a group as a whole, in its units, and before its clip path" {
     // One unit is the width of the group, two pixels.
     try expectPixels(

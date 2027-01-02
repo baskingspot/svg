@@ -8,6 +8,7 @@ All notable changes to svg are recorded here. The format follows
 ### Changed
 
 - `Document.render` skips three divisions per opaque or fully transparent pixel in `.rgba8` and `.bgra8`.
+- `Document.parse` no longer computes tight bounds at each level of nested plain `<g>` elements.
 
 ## [0.1.0] - 2026-12-30
 
