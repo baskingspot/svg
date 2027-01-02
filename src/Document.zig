@@ -257,10 +257,13 @@ fn write(format: Format, out: []u8, pixels: []const Layer.Pixel) void {
         .bgra8_premul => @memcpy(out, @as([]const u8, @ptrCast(pixels))),
         inline else => |f| for (pixels, 0..) |p, i| {
             var q = p;
-            if (f == .rgba8 or f == .bgra8) for (q[0..3]) |*channel| {
-                const alpha: u32 = @max(1, p[3]);
-                channel.* = @intCast((@as(u32, channel.*) * 255 + alpha / 2) / alpha);
-            };
+            if (f == .rgba8 or f == .bgra8) {
+                // Premultiplied channels are zero at alpha 0 and unchanged at 255.
+                const alpha: u32 = p[3];
+                if (alpha != 0 and alpha != 255) for (q[0..3]) |*channel| {
+                    channel.* = @intCast((@as(u32, channel.*) * 255 + alpha / 2) / alpha);
+                };
+            }
             if (f == .rgba8 or f == .rgba8_premul) std.mem.swap(u8, &q[0], &q[2]);
             out[i * 4 ..][0..4].* = q;
         },
@@ -477,6 +480,24 @@ test "an image of another shape has the document in its middle, and rows keep th
         .width = 1,
         .height = 2,
     }));
+}
+
+test "straight alpha writes transparent black and rounds partial colors in both byte orders" {
+    const gpa = testing.allocator;
+    var document: Document = try .parse(gpa, head ++
+        \\viewBox='0 0 3 1'><rect width='1' height='1' fill='#abcdef00'/>
+        \\<rect x='1' width='1' height='1' fill='#ff400002'/>
+        \\<rect x='2' width='1' height='1' fill='#0a141e'/></svg>
+    , .{});
+    defer document.deinit(gpa);
+    // The middle pixel stores green as 1 at alpha 2, so it rounds back to 128.
+    var pixels: [12]u8 = @splat(7);
+    var target: Target = .{ .pixels = &pixels, .width = 3, .height = 1 };
+    try document.render(gpa, target);
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 255, 128, 0, 2, 10, 20, 30, 255 }, &pixels);
+    target.format = .bgra8;
+    try document.render(gpa, target);
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 0, 128, 255, 2, 30, 20, 10, 255 }, &pixels);
 }
 
 test "rows without padding give the same pixels for less memory" {

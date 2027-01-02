@@ -5,6 +5,10 @@ All notable changes to svg are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `Document.render` skips three divisions per opaque or fully transparent pixel in `.rgba8` and `.bgra8`.
+
 ## [0.1.0] - 2026-12-30
 
 ### Added
