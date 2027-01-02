@@ -109,6 +109,84 @@ pub const Selector = struct {
         }
     };
     const Test = enum { exists, equals, includes, begins };
+
+    /// Where matchChain starts on this element, after the last combinator.
+    fn first(parts: []const Part) usize {
+        var start = parts.len;
+        while (start != 0 and !parts[start - 1].combines()) start -= 1;
+        return start;
+    }
+
+    fn firstClass(selector: Selector) ?[]const u8 {
+        const start = first(selector.parts);
+        if (start == selector.parts.len) return null;
+        return switch (selector.parts[start]) {
+            .class => |class| class,
+            else => null,
+        };
+    }
+};
+
+/// A class can rule out a selector at a known cost only if it is the first test.
+/// For example, rect.x can fail at rect without ever paying for .x.
+pub const ClassIndex = struct {
+    const Set = std.bit_set.Dynamic;
+
+    heads: std.StringHashMapUnmanaged(usize),
+    next: []usize,
+    other: Set,
+    selected: Set,
+    count: u64,
+    cost: u64,
+
+    pub fn init(arena: Allocator, rules: []const Rule) !?ClassIndex {
+        // For a few rules the scan is cheaper than a hash table.
+        if (rules.len < 8) return null;
+        for (rules) |rule| {
+            if (rule.selector.firstClass() != null) break;
+        } else return null;
+        var index: ClassIndex = .{
+            .heads = .empty,
+            .next = try arena.alloc(usize, rules.len),
+            .other = try .initEmpty(arena, rules.len),
+            .selected = try .initEmpty(arena, rules.len),
+            .count = 0,
+            .cost = 0,
+        };
+        for (rules, 0..) |rule, i| {
+            const class = rule.selector.firstClass() orelse {
+                index.other.set(i);
+                continue;
+            };
+            const entry = try index.heads.getOrPutValue(arena, class, rules.len);
+            index.next[i] = entry.value_ptr.*;
+            entry.value_ptr.* = i;
+            index.count += 1;
+            index.cost += 1 + class.len;
+        }
+        return index;
+    }
+
+    /// Each rule at most once, in cascade order, even for repeated classes.
+    pub fn candidates(self: *ClassIndex, list: []const u8, work: *u64) !Set.Iterator(.{}) {
+        // matchChain charges one comparison and includes charges the whole list.
+        // Pay for misses here. The ordinary matcher charges the rest.
+        const lists = std.math.mul(u64, self.count, list.len) catch return error.LimitExceeded;
+        if (lists > work.* or self.cost > work.* - lists) return error.LimitExceeded;
+        var skipped = self.cost + lists;
+        self.selected.unsetAll();
+        self.selected.setUnion(self.other);
+        var it = mem.tokenizeAny(u8, list, whitespace);
+        while (it.next()) |class| {
+            var i = self.heads.get(class) orelse continue;
+            while (i < self.next.len and !self.selected.isSet(i)) : (i = self.next[i]) {
+                self.selected.set(i);
+                skipped -= 1 + class.len + list.len;
+            }
+        }
+        work.* -= skipped;
+        return self.selected.iterator(.{});
+    }
 };
 
 fn specificity(parts: []const Selector.Part) u24 {
@@ -161,8 +239,7 @@ fn matchChain(
     var parts = selector;
     var element = last;
     while (true) {
-        var start = parts.len;
-        while (start != 0 and !parts[start - 1].combines()) start -= 1;
+        const start = Selector.first(parts);
         for (parts[start..]) |part| {
             const cost = switch (part) {
                 .class => |class| class.len,

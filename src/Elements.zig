@@ -323,7 +323,12 @@ pub fn parse(arena: Allocator, bytes: []const u8, limits: *Limits) !Elements {
     };
     if (root == null or root.?.tag != .svg) return error.InvalidSvg;
     mem.sort(css.Rule, rules.items, {}, css.Rule.lessThan);
-    var cascade: Cascade = .{ .arena = arena, .rules = rules.items, .work = limits.style };
+    var cascade: Cascade = .{
+        .arena = arena,
+        .rules = rules.items,
+        .classes = try css.ClassIndex.init(arena, rules.items),
+        .work = limits.style,
+    };
     var next = root;
     while (next) |element| {
         try cascade.apply(element);
@@ -355,6 +360,7 @@ fn isSheet(element: *const Element) bool {
 const Cascade = struct {
     arena: Allocator,
     rules: []const css.Rule,
+    classes: ?css.ClassIndex,
     work: u64,
     properties: std.ArrayList(Property) = .empty,
 
@@ -377,12 +383,11 @@ const Cascade = struct {
             }
             try self.properties.append(self.arena, .{ .key = key, .value = attr.value });
         }
-        for (self.rules) |rule| {
-            if (!try css.matches(rule.selector, @as(*const Element, element), &self.work)) continue;
-            self.work = std.math.sub(u64, self.work, 4 * rule.declarations.len) catch
-                return error.LimitExceeded;
-            for (rule.declarations) |declaration| try self.declare(declaration);
-        }
+        if (self.classes) |*index| {
+            const list = element.attribute("class") orelse "";
+            var it = try index.candidates(list, &self.work);
+            while (it.next()) |i| try self.applyRule(element, self.rules[i]);
+        } else for (self.rules) |rule| try self.applyRule(element, rule);
         if (element.attribute("style")) |style| {
             var declarations: css.Declarations = .init(style);
             while (declarations.next()) |declaration| try self.declare(declaration);
@@ -398,6 +403,13 @@ const Cascade = struct {
             }
         }
         element.cost = 1 + text / 256;
+    }
+
+    fn applyRule(self: *Cascade, element: *const Element, rule: css.Rule) !void {
+        if (!try css.matches(rule.selector, element, &self.work)) return;
+        self.work = std.math.sub(u64, self.work, 4 * rule.declarations.len) catch
+            return error.LimitExceeded;
+        for (rule.declarations) |declaration| try self.declare(declaration);
     }
 
     fn declare(self: *Cascade, declaration: css.Declaration) !void {

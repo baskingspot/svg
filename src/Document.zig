@@ -312,6 +312,26 @@ test "important declarations, then the style attribute, then sheets win over att
     , 4, &.{ 0xff0000ff, 0xff00ff00, 0xffff0000, 0xff00ff00 });
 }
 
+test "class rules keep cascade order and charge the full selector cost once" {
+    const bytes = head ++
+        \\viewBox='0 0 1 1'><style>.a{fill:red} [class]{fill:blue} .b{fill:url(#none) lime}
+        \\.b{stroke:none} .c,.d,.e,.f,.g{fill:red} rect.no,g.no{fill:black}</style>
+        \\<rect class='b&#x9;a b' width='1' height='1'/></svg>
+    ;
+    // Eight class tests on three elements and the five bytes of the rectangle's list.
+    // Only rect.no reaches .no. Four declarations match.
+    const cost = 8 * (3 * 2 + 5) + 3 + (3 + 3 + 5) + 3 + 4 * 4;
+    const gpa = testing.allocator;
+    try testing.expectError(error.LimitExceeded, parse(gpa, bytes, .{
+        .limits = .{ .style = cost - 1 },
+    }));
+    var document: Document = try .parse(gpa, bytes, .{ .limits = .{ .style = cost } });
+    defer document.deinit(gpa);
+    var pixel: [4]u8 = undefined;
+    try document.render(gpa, .{ .pixels = &pixel, .width = 1, .height = 1 });
+    try testing.expectEqualSlices(u8, &.{ 0, 255, 0, 255 }, &pixel);
+}
+
 test "far offsets and extreme scales stay sharp, and a path beyond all numbers is left out" {
     try expectPixels(
         \\viewBox='524288 0 4 1'><path d='M524288 0h1v1h-1'/>

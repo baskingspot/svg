@@ -297,6 +297,10 @@ it is read. One with long text, a long path or many dashes counts as several.
 A definition that is kept for the next reference also keeps how deep it goes, since
 `limits.depth` bounds the stack that drawing needs as well as that of reading.
 Selectors have a budget of their own, one unit per comparison and byte.
+The class index skips rules only if a class is the first test on the element.
+For `rect.x`, a different tag costs one comparison and no class bytes.
+For `.x`, the index can charge the full cost of a miss without a comparison.
+A bit per rule keeps the cascade order even if a class occurs twice.
 
 `render` counts pixels, edges, and visits to nodes. Blended pixels count four
 times, and those from a tile 4 or 16 times, about as long as they take. An edge
